@@ -1,0 +1,24 @@
+# Local backups (NEVER commit profile-state.db or Orca .orig files)
+backups/
+*.db
+*.db-shm
+*.db-wal
+*.orig
+
+# User-provided icons & temporary media
+*.png
+*.jpg
+*.jpeg
+*.webp
+*.ico
+
+# Logs & temp files
+*.log
+*.tmp
+.env
+.env.*
+
+# Dependencies & OS files
+node_modules/
+.DS_Store
+Thumbs.db

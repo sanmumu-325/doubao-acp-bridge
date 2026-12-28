@@ -1,0 +1,30 @@
+{
+  "name": "orca-doubao-bridge",
+  "version": "0.1.0",
+  "description": "ACP v1 bidirectional bridge and CLI adapter to use ByteDance Doubao CLI (@bytedance/doubao-cli) inside StablyAI Orca IDE.",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "scripts": {
+    "test": "node test/test-shim.mjs",
+    "test:live": "node test/test-shim.mjs --live",
+    "config:show": "node scripts/configure-orca-copilot.mjs --show",
+    "config:set": "node scripts/configure-orca-copilot.mjs --set",
+    "config:clear": "node scripts/configure-orca-copilot.mjs --clear",
+    "ui:status": "node scripts/patch-orca-ui.mjs --status",
+    "ui:dry-run": "node scripts/patch-orca-ui.mjs --dry-run",
+    "ui:apply": "node scripts/patch-orca-ui.mjs --apply",
+    "ui:revert": "node scripts/patch-orca-ui.mjs --revert"
+  },
+  "keywords": [
+    "orca",
+    "doubao",
+    "doubao-cli",
+    "acp",
+    "agent-client-protocol",
+    "ai-agent",
+    "ide"
+  ]
+}
