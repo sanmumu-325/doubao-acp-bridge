@@ -64,7 +64,7 @@ Verified end-to-end on Windows 11 + Orca `1.4.326` + `@bytedance/doubao-cli@2.42
 | Terminal CLI & Source Control AI | ✅ Implemented | Translates `--reasoning-effort`, `--yolo`, `--prompt`, `--continue`, etc. |
 | Rename UI label & icon to Doubao | ⚠️ Optional patch | Default UI shows `GitHub Copilot`; optional exact-byte-length patch included |
 | Terminal `-i <prompt>` initial prompt | ⚠️ One-shot | Maps to `doubao -p <prompt>`; bare launch enters interactive TUI |
-| Multi-agent orchestration (`worker-start`) | 🧪 Unverified | Basic launch works; full concurrent/cancel/retry lifecycle not yet tested |
+| Multi-agent orchestration / Bot `orca` CLI calls | ❌ Known limitation | Doubao CLI's global singleton `--type=service` daemon pins the first session's Orca tool token, causing `consumer_fenced` across multiple sessions (see below) |
 
 ---
 
@@ -107,6 +107,19 @@ node scripts/patch-orca-ui.mjs --apply --icon docs/avatar.jpg --name Doubao
 # Revert cleanly anytime:
 npm run ui:revert
 ```
+
+---
+
+## Known Limitation: Multi-Agent Orchestration & Bot Group Chat (`consumer_fenced`)
+
+Empirical testing with Orca Bot group handoffs (`orca orchestration reply / send`) uncovered a verified upstream architectural limitation in **`@bytedance/doubao-cli@2.42.1`**:
+
+- **Root cause**: `doubao --acp` does not implement ACP `terminal/*` client delegation. All shell tool calls are executed by a single global per-user background daemon (`doubao.exe --type=service`, bound on Windows to `\\.\pipe\doubao-cli-control-v1-<USER_SID>-js-service`). Its `agent_infra.dll` shell runner neither forwards per-ACP-client environment variables nor exports a per-session ID env var into child shells.
+- **Impact**: Whichever Orca chat first auto-starts `doubao.exe --type=service` permanently pins its `ORCA_AGENT_SESSION_TOOL_TOKEN` in the daemon's environment. Any second Doubao chat, Bot group member, or `orca orchestration worker-start` worker invoking `orca` CLI gets authenticated as that first session — failing with `consumer_fenced` / `bot_reply_not_yours`, routing replies back to the wrong chat, or failing with `session_tool_caller_ended` once the first chat closes.
+- **What still works vs. workaround**:
+  - **Unaffected**: Running multiple Doubao chats for coding, file edits, and normal non-`orca` shell commands (`git`, `npm`, `python`, tests) — working directories and file ops remain per-session.
+  - **Single-Bot workaround**: If only **one** Doubao Bot session needs `orca` CLI (e.g. one group chat member), close stale Doubao chats, run `doubao exit --yes` to stop the shared service, and wake that Bot session first.
+  - **Upstream fix needed**: ByteDance's `doubao-cli` needs to either forward per-ACP-session env vars to shell tools, support ACP `terminal/*` delegation, or export a per-session ID env var so Orca's `SHARED_TOOL_PROCESS_SESSION_FILES` mechanism can resolve the true caller (this will equally affect Orca's upcoming native custom ACP support in `#90052`).
 
 ---
 

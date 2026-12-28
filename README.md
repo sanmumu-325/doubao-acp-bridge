@@ -65,7 +65,7 @@ bin/doubao-orca-shim(.cmd) ──► src/doubao-orca-shim.cjs
 | 终端 CLI / Source Control AI | ✅ 已实现 | 自动转译 `--reasoning-effort`、`--yolo`、`--prompt`、`--continue` 等参数 |
 | UI 名称/图标改回“豆包” | ⚠️ 可选补丁 | 默认界面显示为 `GitHub Copilot`；可选使用 `scripts/patch-orca-ui.mjs`（见下文） |
 | 终端模式 `-i <prompt>` 初始提示 | ⚠️ 单次执行 | 映射为 `doubao -p <prompt>`（执行后退出）；无初始提示时正常进入 TUI |
-| 多智能体并发编排（`orchestration`） | 🧪 待验证 | 基础 `agent launch` 可用，复杂并发/取消/重试场景尚未完整压测 |
+| 多智能体编排 / Bot 群聊互调 `orca` CLI | ❌ 已知限制 | 豆包 CLI 单例后台进程会导致多会话共享首个会话的 Orca 身份令牌，触发 `consumer_fenced`（见下文说明） |
 
 ---
 
@@ -136,6 +136,20 @@ npm run ui:revert
 # 4. 查看状态
 npm run ui:status
 ```
+
+---
+
+## 已知限制：多智能体编排 / Bot 群聊 `consumer_fenced`
+
+在实测 Bot 群聊协作（`orca orchestration reply / send`）时发现并已从二进制和进程树层面确认一个来自 **`@bytedance/doubao-cli@2.42.1` 自身的架构限制**：
+
+- **根因**：`doubao --acp` 不支持 ACP `terminal/*` 客户端终端委托，所有 Shell 命令均托管给一个按当前 Windows 用户 SID 绑定的全局单例后台进程 `doubao.exe --type=service`（命名管道 `\\.\pipe\doubao-cli-control-v1-<SID>-js-service`），且 `agent_infra.dll` 既不会透传每个 ACP 会话的环境变量，也不会向子 Shell 注入类似 `HERMES_SESSION_ID` 的会话标识变量。
+- **后果**：哪一个 Orca 会话最先拉起 `doubao.exe --type=service`，它的 `ORCA_AGENT_SESSION_TOOL_TOKEN` 就会被该守护进程永久继承。之后其他任何豆包聊天、Bot 群聊成员或 `orca orchestration worker-start` 启动的 worker 在调用 `orca` CLI 时，都会被 Orca 识别为第一个会话，从而触发 `consumer_fenced` / `bot_reply_not_yours`，甚至把回信串路由到第一个会话；首个会话关闭后则会触发 `session_tool_caller_ended`。
+- **影响范围与规避建议**：
+  - **不受影响**：多个豆包会话并行读写代码、执行常规命令（`git` / `npm` / `python` / 测试等），工作目录与文件操作本身按会话隔离。
+  - **受影响**：同一时间有多个豆包会话需要调用 `orca` CLI（Bot 群聊互回、`orca orchestration` 并发 worker）。
+  - **临时单 Bot 规避**：如果只需要**一个**豆包 Bot 在群聊里调用 `orca` CLI，先关闭其他豆包测试会话并执行 `doubao exit --yes` 退出旧的全局后台进程，再优先唤醒该群聊 Bot，使其成为拉起 `doubao.exe --type=service` 的唯一会话。
+  - **根治条件**：需要豆包 CLI 上游支持将每个 ACP 会话的环境变量透传给 Shell 工具进程、实现 ACP `terminal/*` 委托，或导出单会话 ID 环境变量以对接 Orca 的共享工具进程机制（即便未来 Orca `#90052` 上线原生自定义 ACP，也依赖上游解决这一点）。
 
 ---
 
