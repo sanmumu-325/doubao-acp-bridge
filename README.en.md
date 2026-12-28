@@ -1,15 +1,27 @@
-# orca-doubao-bridge
+<p align="center">
+  <img src="./docs/avatar.jpg" width="112" height="112" alt="orca-doubao-bridge avatar" style="border-radius: 24px;" />
+</p>
 
-[![CI](https://github.com/sanmumu-325/orca-doubao-bridge/actions/workflows/ci.yml/badge.svg)](https://github.com/sanmumu-325/orca-doubao-bridge/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
-[![Node.js >= 18](https://img.shields.io/badge/Node.js-%3E%3D18-339933.svg)](https://nodejs.org/)
-[![Protocol: ACP v1](https://img.shields.io/badge/Protocol-ACP%20v1-6366f1.svg)](https://agentclientprotocol.com/)
+<h1 align="center">orca-doubao-bridge</h1>
 
-[简体中文](./README.md) | **English**
+<p align="center">
+  <a href="https://github.com/sanmumu-325/orca-doubao-bridge/actions/workflows/ci.yml"><img src="https://github.com/sanmumu-325/orca-doubao-bridge/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+  <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT" /></a>
+  <a href="https://nodejs.org/"><img src="https://img.shields.io/badge/Node.js-%3E%3D18-339933.svg" alt="Node.js >= 18" /></a>
+  <a href="https://agentclientprotocol.com/"><img src="https://img.shields.io/badge/Protocol-ACP%20v1-6366f1.svg" alt="Protocol: ACP v1" /></a>
+</p>
 
-Zero-dependency bidirectional **ACP v1 JSON-RPC** bridge and CLI adapter to use ByteDance's **Doubao CLI (`@bytedance/doubao-cli`)** inside **StablyAI Orca IDE** — with Native Chat UI, live model & reasoning effort discovery, 3-tier permissions, Plan mode, tool approval, and cross-process session resume.
+<p align="center">
+  <a href="./README.md">简体中文</a> | <strong>English</strong>
+</p>
 
-> **Disclaimer**: Independent community project unaffiliated with **ByteDance (Doubao)** or **StablyAI (Orca)**. Does not bypass any authentication or billing controls, and bundles zero third-party copyrighted icons.
+Zero-dependency bidirectional **ACP v1 JSON-RPC** bridge and CLI adapter to use ByteDance's **Doubao CLI (`@bytedance/doubao-cli`)** inside **StablyAI Orca IDE** — with Native Chat UI, Bots, live model & reasoning effort discovery, 3-tier permissions, Plan mode, tool approval, and cross-process session resume.
+
+<p align="center">
+  <img src="./docs/demo.png" width="760" alt="Doubao CLI running natively inside Orca IDE with 20+ models and reasoning effort selector" />
+</p>
+
+> **Disclaimer**: Independent community project unaffiliated with **ByteDance (Doubao)** or **StablyAI (Orca)**. Does not bypass any authentication or billing controls, and bundles no third-party copyrighted icons (`docs/avatar.jpg` is an AI-generated sample anime avatar).
 
 ---
 
@@ -90,8 +102,8 @@ If you want Orca's UI to display **Doubao** and a custom icon instead of `GitHub
 ```bash
 npm run ui:dry-run
 npm run ui:apply
-# Or with your own local icon:
-node scripts/patch-orca-ui.mjs --apply --icon /path/to/avatar.png --name Doubao
+# Or with the bundled anime avatar (docs/avatar.jpg) or your own local image:
+node scripts/patch-orca-ui.mjs --apply --icon docs/avatar.jpg --name Doubao
 # Revert cleanly anytime:
 npm run ui:revert
 ```

@@ -5,12 +5,14 @@ backups/
 *.db-wal
 *.orig
 
-# User-provided icons & temporary media
+# User-provided icons & temporary media (allow curated README images in docs/)
 *.png
 *.jpg
 *.jpeg
 *.webp
 *.ico
+!docs/
+!docs/**
 
 # Logs & temp files
 *.log

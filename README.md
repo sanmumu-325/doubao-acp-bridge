@@ -1,17 +1,29 @@
-# orca-doubao-bridge
+<p align="center">
+  <img src="./docs/avatar.jpg" width="112" height="112" alt="orca-doubao-bridge avatar" style="border-radius: 24px;" />
+</p>
 
-[![CI](https://github.com/sanmumu-325/orca-doubao-bridge/actions/workflows/ci.yml/badge.svg)](https://github.com/sanmumu-325/orca-doubao-bridge/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
-[![Node.js >= 18](https://img.shields.io/badge/Node.js-%3E%3D18-339933.svg)](https://nodejs.org/)
-[![Protocol: ACP v1](https://img.shields.io/badge/Protocol-ACP%20v1-6366f1.svg)](https://agentclientprotocol.com/)
+<h1 align="center">orca-doubao-bridge</h1>
 
-**简体中文** | [English](./README.en.md)
+<p align="center">
+  <a href="https://github.com/sanmumu-325/orca-doubao-bridge/actions/workflows/ci.yml"><img src="https://github.com/sanmumu-325/orca-doubao-bridge/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+  <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT" /></a>
+  <a href="https://nodejs.org/"><img src="https://img.shields.io/badge/Node.js-%3E%3D18-339933.svg" alt="Node.js >= 18" /></a>
+  <a href="https://agentclientprotocol.com/"><img src="https://img.shields.io/badge/Protocol-ACP%20v1-6366f1.svg" alt="Protocol: ACP v1" /></a>
+</p>
+
+<p align="center">
+  <strong>简体中文</strong> | <a href="./README.en.md">English</a>
+</p>
 
 将字节跳动 **豆包 CLI（`@bytedance/doubao-cli`）** 以 **原生 Chat（ACP v1）+ 终端 CLI** 方式接入 **StablyAI Orca IDE** 的零依赖双向协议代理。
 
-> 解决在 Orca 中使用豆包 CLI 时遇到的 `Unknown TUI agent "doubao"`、无法进入原生 Chat 界面、无法拉取模型与推理强度（`effort`）、权限模式与 Plan 模式不兼容等问题。
+> 解决在 Orca 中使用豆包 CLI 时遇到的 `Unknown TUI agent "doubao"`、无法进入原生 Chat / Bot 界面、无法拉取模型与推理强度（`effort`）、权限模式与 Plan 模式不兼容等问题。（注：Orca 上游正在 `#90052` 中推进自定义 ACP/CLI 智能体，在正式版发布前或需要协议转译时可直接用本桥接层。）
 
-> **免责声明**：本项目为独立社区适配工具，与 **ByteDance（字节跳动 / 豆包）** 及 **StablyAI（Orca）** 官方无任何隶属关系。本项目不绕过任何登录鉴权或付费机制，也不附带任何第三方版权图标资源。
+<p align="center">
+  <img src="./docs/demo.png" width="760" alt="Orca IDE 中原生选择豆包 CLI、20+ 模型与推理强度效果截图" />
+</p>
+
+> **免责声明**：本项目为独立社区适配工具，与 **ByteDance（字节跳动 / 豆包）** 及 **StablyAI（Orca）** 官方无任何隶属关系。本项目不绕过任何登录鉴权或付费机制，仓库中仅包含 AI 生成的示例二次元头像（`docs/avatar.jpg`），不附带第三方官方版权图标。
 
 ---
 
@@ -115,8 +127,8 @@ npm run ui:dry-run
 # 2. 关闭 Orca 后应用补丁（使用默认原创 SVG 图标）
 npm run ui:apply
 
-# 或指定自己的本地图标文件（需本机有 ffmpeg 自动缩放，或直接提供 <=1.2KB 的 .webp/.svg）
-node scripts/patch-orca-ui.mjs --apply --icon /path/to/your-avatar.png --name 豆包
+# 或使用仓库自带的二次元头像（docs/avatar.jpg）或你自己的本地图片（需本机有 ffmpeg 自动缩放，或直接提供 <=1.2KB 的 .webp/.svg）
+node scripts/patch-orca-ui.mjs --apply --icon docs/avatar.jpg --name 豆包
 
 # 3. 随时校验 SHA-256 一键无损还原
 npm run ui:revert
