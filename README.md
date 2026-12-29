@@ -43,6 +43,8 @@ bin/doubao-orca-shim(.cmd) ──► src/doubao-orca-shim.cjs
    │  • mode (#agent/#plan)     ◄──► session/set_mode (default/auto/bypass_permissions/plan)
    │  • model & effort 透传（支持全量模型与推理强度发现）
    │  • 仅在 session/new 首轮按需注入临时指令，零 Git 工作区脏文件
+   │  • Per-Shim Named Pipe / Unix Socket Broker + stdio MCP Bridge（orca_cli）
+   │    ──► 解决多会话共享 doubao.exe --type=service 导致的 Orca 身份串台
    ▼
 @bytedance/doubao-cli (doubao --acp / doubao)
 ```
@@ -65,7 +67,7 @@ bin/doubao-orca-shim(.cmd) ──► src/doubao-orca-shim.cjs
 | 终端 CLI / Source Control AI | ✅ 已实现 | 自动转译 `--reasoning-effort`、`--yolo`、`--prompt`、`--continue` 等参数 |
 | UI 名称/图标改回“豆包” | ⚠️ 可选补丁 | 默认界面显示为 `GitHub Copilot`；可选使用 `scripts/patch-orca-ui.mjs`（见下文） |
 | 终端模式 `-i <prompt>` 初始提示 | ⚠️ 单次执行 | 映射为 `doubao -p <prompt>`（执行后退出）；无初始提示时正常进入 TUI |
-| 多智能体编排 / Bot 群聊互调 `orca` CLI | ❌ 已知限制 | 豆包 CLI 单例后台进程会导致多会话共享首个会话的 Orca 身份令牌，触发 `consumer_fenced`（见下文说明） |
+| 多智能体编排 / Bot 群聊互调 `orca` CLI | ✅ 已实测（MCP Broker） | `v0.2.0` 新增每会话独立 Named Pipe / Unix Socket Broker + `orca_cli` stdio MCP 工具，已在 Orca 桌面端双豆包并发双向 `send`/`reply` 实测通过、零 `consumer_fenced`（若模型偶尔误用内置 Shell 仍受上游单例守护进程限制，见下文） |
 
 ---
 
@@ -139,17 +141,23 @@ npm run ui:status
 
 ---
 
-## 已知限制：多智能体编排 / Bot 群聊 `consumer_fenced`
+## 多智能体编排与 Bot 群聊隔离机制（`v0.2.0` Per-Shim MCP Broker）
 
-在实测 Bot 群聊协作（`orca orchestration reply / send`）时发现并已从二进制和进程树层面确认一个来自 **`@bytedance/doubao-cli@2.42.1` 自身的架构限制**：
+### 为什么需要专门隔离？
+在实测 `@bytedance/doubao-cli@2.42.1` 时发现：`doubao --acp` 不支持 ACP `terminal/*` 客户端终端委托，所有内置 Shell 命令均托管给一个按当前 Windows 用户 SID 绑定的全局单例后台进程 `doubao.exe --type=service`（命名管道 `\\.\pipe\doubao-cli-control-v1-<SID>-js-service`），不会把每个 ACP 会话的 `ORCA_AGENT_SESSION_TOOL_TOKEN` 透传给子 Shell。
 
-- **根因**：`doubao --acp` 不支持 ACP `terminal/*` 客户端终端委托，所有 Shell 命令均托管给一个按当前 Windows 用户 SID 绑定的全局单例后台进程 `doubao.exe --type=service`（命名管道 `\\.\pipe\doubao-cli-control-v1-<SID>-js-service`），且 `agent_infra.dll` 既不会透传每个 ACP 会话的环境变量，也不会向子 Shell 注入类似 `HERMES_SESSION_ID` 的会话标识变量。
-- **后果**：哪一个 Orca 会话最先拉起 `doubao.exe --type=service`，它的 `ORCA_AGENT_SESSION_TOOL_TOKEN` 就会被该守护进程永久继承。之后其他任何豆包聊天、Bot 群聊成员或 `orca orchestration worker-start` 启动的 worker 在调用 `orca` CLI 时，都会被 Orca 识别为第一个会话，从而触发 `consumer_fenced` / `bot_reply_not_yours`，甚至把回信串路由到第一个会话；首个会话关闭后则会触发 `session_tool_caller_ended`。
-- **影响范围与规避建议**：
-  - **不受影响**：多个豆包会话并行读写代码、执行常规命令（`git` / `npm` / `python` / 测试等），工作目录与文件操作本身按会话隔离。
-  - **受影响**：同一时间有多个豆包会话需要调用 `orca` CLI（Bot 群聊互回、`orca orchestration` 并发 worker）。
-  - **临时单 Bot 规避**：如果只需要**一个**豆包 Bot 在群聊里调用 `orca` CLI，先关闭其他豆包测试会话并执行 `doubao exit --yes` 退出旧的全局后台进程，再优先唤醒该群聊 Bot，使其成为拉起 `doubao.exe --type=service` 的唯一会话。
-  - **根治条件**：需要豆包 CLI 上游支持将每个 ACP 会话的环境变量透传给 Shell 工具进程、实现 ACP `terminal/*` 委托，或导出单会话 ID 环境变量以对接 Orca 的共享工具进程机制（即便未来 Orca `#90052` 上线原生自定义 ACP，也依赖上游解决这一点）。
+如果直接用内置 Shell 执行 `orca orchestration reply / send`，第二个豆包会话会被识别成第一个拉起守护进程的会话，触发 `consumer_fenced` / `bot_reply_not_yours`，或把回信路由到错误聊天；首个会话关闭后还会触发 `session_tool_caller_ended`。
+
+### `v0.2.0` 的合规解法（不绕过 Orca 鉴权）
+1. **Per-Shim 隔离 Broker**：当检测到运行在 Orca 会话环境中时，每个 `doubao-orca-shim.cjs` 实例启动专属本地 IPC Broker（Windows 使用命名管道 `\\.\pipe\orca-doubao-broker-<pid>-<rand>`，macOS/Linux 使用 `0600` 权限 Unix Socket），并生成 256-bit 随机 capability token；shim 退出即关闭管道并作废 token。
+2. **Stdio MCP Bridge 自动注入**：在 `session/new` 与 `session/load` 中自动向 `mcpServers` 注入轻量级 stdio MCP 服务 `src/orca-mcp-bridge.cjs`（仅在 `env` 中传管道路径与随机 capability token，**绝不向 MCP 子进程暴露 `ORCA_AGENT_SESSION_TOOL_TOKEN`**）。
+3. **原生身份执行**：豆包调用 MCP 工具 `orca_cli` → bridge 通过命名管道回连到**创建它的那个 shim** → 由该 shim 在自身真实的 Orca 进程环境里直接启动原生 `orca` 可执行文件（Windows 优先使用 `orca.exe` 而非 `orca.cmd`，避免 `cmd.exe` 对多行消息体报错）→ 完整保留 Orca 会话鉴权与围栏检查。
+4. **实机验证结果**：已在 Orca `1.4.326` 中同时开启两个并发豆包会话（共享同一个 `doubao.exe --type=service`），完成 `S1 → orca orchestration send → 自动唤醒 S2 → orca orchestration reply → S1 收到回信` 全链路双向闭环，零 `consumer_fenced`。
+
+### 客观边界说明
+- `orca_cli` 依赖模型优先选用 MCP 工具而非内置 Shell（shim 已通过工具描述、首轮规则与 Agent Mail 提示大幅提高命中率，实机双会话均一次命中；但理论上仍无法在协议层物理拦截模型偶尔直接调用内置 Shell）。
+- 彻底消除内置 Shell 的共享环境问题，仍需字节上游 `doubao-cli` 实现 ACP `terminal/*` 客户端委托或按请求透传 ACP 会话环境变量。
+- 如需手动开关该特性，可使用环境变量 `DOUBAO_ORCA_DISABLE_MCP_BRIDGE=1`（关闭）或 `DOUBAO_ORCA_ENABLE_MCP_BRIDGE=1`（强制开启）。
 
 ---
 
@@ -171,7 +179,8 @@ orca-doubao-bridge/
 │   ├── doubao-orca-shim          # macOS / Linux 启动入口
 │   └── doubao-orca-shim.cmd      # Windows 启动入口
 ├── src/
-│   └── doubao-orca-shim.cjs      # ACP v1 双向代理 & CLI 参数转译核心
+│   ├── doubao-orca-shim.cjs      # ACP v1 双向代理、CLI 转译 & Per-Shim IPC Broker
+│   └── orca-mcp-bridge.cjs       # 按会话注入的 stdio MCP Bridge（orca_cli 工具）
 ├── scripts/
 │   ├── configure-orca-copilot.mjs # 可选：离线写入 Orca profile-state.db
 │   └── patch-orca-ui.mjs          # 可选：等字节长度 UI 改名改图标补丁（带备份回滚）

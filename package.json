@@ -1,6 +1,6 @@
 {
   "name": "orca-doubao-bridge",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "ACP v1 bidirectional bridge and CLI adapter to use ByteDance Doubao CLI (@bytedance/doubao-cli) inside StablyAI Orca IDE.",
   "license": "MIT",
   "type": "module",

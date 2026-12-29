@@ -42,6 +42,8 @@ bin/doubao-orca-shim(.cmd) ──► src/doubao-orca-shim.cjs
    │  • mode (#agent/#plan)     ◄──► session/set_mode (default/auto/bypass_permissions/plan)
    │  • model & effort passthrough (all account models & reasoning efforts discovered live)
    │  • Zero workspace pollution (instructions stay in Orca temp dir, no QWEN.md etc.)
+   │  • Per-shim Named Pipe / Unix Socket broker + stdio MCP bridge (`orca_cli`)
+   │    ──► Isolates per-session Orca CLI identity despite Doubao's singleton service daemon
    ▼
 @bytedance/doubao-cli (`doubao --acp` / `doubao`)
 ```
@@ -64,7 +66,7 @@ Verified end-to-end on Windows 11 + Orca `1.4.326` + `@bytedance/doubao-cli@2.42
 | Terminal CLI & Source Control AI | ✅ Implemented | Translates `--reasoning-effort`, `--yolo`, `--prompt`, `--continue`, etc. |
 | Rename UI label & icon to Doubao | ⚠️ Optional patch | Default UI shows `GitHub Copilot`; optional exact-byte-length patch included |
 | Terminal `-i <prompt>` initial prompt | ⚠️ One-shot | Maps to `doubao -p <prompt>`; bare launch enters interactive TUI |
-| Multi-agent orchestration / Bot `orca` CLI calls | ❌ Known limitation | Doubao CLI's global singleton `--type=service` daemon pins the first session's Orca tool token, causing `consumer_fenced` across multiple sessions (see below) |
+| Multi-agent orchestration / Bot `orca` CLI calls | ✅ Verified (MCP broker) | `v0.2.0` injects a per-shim Named Pipe / Unix Socket broker + `orca_cli` stdio MCP tool; verified end-to-end across 2 concurrent Orca Doubao sessions (`send` → auto-wake → `reply`) with zero `consumer_fenced` (built-in shell fallback still subject to upstream singleton daemon; see below) |
 
 ---
 
@@ -110,16 +112,21 @@ npm run ui:revert
 
 ---
 
-## Known Limitation: Multi-Agent Orchestration & Bot Group Chat (`consumer_fenced`)
+## Multi-Agent Orchestration & Bot Isolation (`v0.2.0` Per-Shim MCP Broker)
 
-Empirical testing with Orca Bot group handoffs (`orca orchestration reply / send`) uncovered a verified upstream architectural limitation in **`@bytedance/doubao-cli@2.42.1`**:
+### Background
+`@bytedance/doubao-cli@2.42.1` does not implement ACP `terminal/*` client delegation. All built-in shell commands execute inside a single global per-user daemon (`doubao.exe --type=service`, bound on Windows to `\\.\pipe\doubao-cli-control-v1-<USER_SID>-js-service`), which inherits only the first launching session's `ORCA_AGENT_SESSION_TOOL_TOKEN`. Calling `orca orchestration reply / send` from the built-in shell in a second Doubao chat therefore fails with `consumer_fenced` / `bot_reply_not_yours` (or `session_tool_caller_ended` once the first session closes).
 
-- **Root cause**: `doubao --acp` does not implement ACP `terminal/*` client delegation. All shell tool calls are executed by a single global per-user background daemon (`doubao.exe --type=service`, bound on Windows to `\\.\pipe\doubao-cli-control-v1-<USER_SID>-js-service`). Its `agent_infra.dll` shell runner neither forwards per-ACP-client environment variables nor exports a per-session ID env var into child shells.
-- **Impact**: Whichever Orca chat first auto-starts `doubao.exe --type=service` permanently pins its `ORCA_AGENT_SESSION_TOOL_TOKEN` in the daemon's environment. Any second Doubao chat, Bot group member, or `orca orchestration worker-start` worker invoking `orca` CLI gets authenticated as that first session — failing with `consumer_fenced` / `bot_reply_not_yours`, routing replies back to the wrong chat, or failing with `session_tool_caller_ended` once the first chat closes.
-- **What still works vs. workaround**:
-  - **Unaffected**: Running multiple Doubao chats for coding, file edits, and normal non-`orca` shell commands (`git`, `npm`, `python`, tests) — working directories and file ops remain per-session.
-  - **Single-Bot workaround**: If only **one** Doubao Bot session needs `orca` CLI (e.g. one group chat member), close stale Doubao chats, run `doubao exit --yes` to stop the shared service, and wake that Bot session first.
-  - **Upstream fix needed**: ByteDance's `doubao-cli` needs to either forward per-ACP-session env vars to shell tools, support ACP `terminal/*` delegation, or export a per-session ID env var so Orca's `SHARED_TOOL_PROCESS_SESSION_FILES` mechanism can resolve the true caller (this will equally affect Orca's upcoming native custom ACP support in `#90052`).
+### How `v0.2.0` Solves It (Without Bypassing Orca Auth)
+1. **Per-Shim IPC Broker**: Inside an Orca session, each `doubao-orca-shim.cjs` starts an isolated local IPC broker (Windows Named Pipe `\\.\pipe\orca-doubao-broker-<pid>-<rand>`, or `0600` Unix Domain Socket on macOS/Linux — TCP loopback is intentionally avoided because `doubao_mcp_helper.exe` blocks loopback TCP) protected by a 256-bit random capability token. Closing the shim immediately closes the pipe and invalidates the token.
+2. **Per-Session Stdio MCP Bridge**: `session/new` and `session/load` automatically inject `src/orca-mcp-bridge.cjs` into `mcpServers`. Only the broker endpoint and random capability token are passed in `env` — **`ORCA_AGENT_SESSION_TOOL_TOKEN` is never exposed to the MCP subprocess**.
+3. **Authentic Execution**: When Doubao invokes the `orca_cli` MCP tool, the bridge calls back into its owning `doubao-orca-shim.cjs`, which spawns the native `orca` executable (`orca.exe` on Windows, avoiding `orca.cmd`'s newline/body limitations) inside that shim's genuine Orca session environment — preserving 100% of Orca's caller fencing and Bot permissions.
+4. **Live Verification**: Verified end-to-end on Orca `1.4.326` with two concurrent Doubao sessions sharing a single `doubao.exe --type=service`: `Session 1` → `orca_cli` (`orchestration send`) → Orca auto-wakes `Session 2` → `Session 2` → `orca_cli` (`orchestration reply`) → `Session 1` receives reply, zero `consumer_fenced`.
+
+### Remaining Caveat
+- Tool selection is guided by tool description, initial session rule, and Agent Mail notes (100% hit rate in live dual-session tests), though the shim cannot physically block the model from occasionally choosing Doubao's built-in shell tool.
+- Full native elimination of the shared-daemon shell issue still depends on upstream ByteDance `doubao-cli` implementing ACP `terminal/*` delegation or per-request ACP env propagation.
+- Override flags: `DOUBAO_ORCA_DISABLE_MCP_BRIDGE=1` (disable) or `DOUBAO_ORCA_ENABLE_MCP_BRIDGE=1` (force enable outside Orca).
 
 ---
 

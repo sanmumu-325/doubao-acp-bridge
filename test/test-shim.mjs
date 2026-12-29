@@ -1,5 +1,6 @@
 import { spawn, execFileSync } from "child_process";
 import assert from "assert/strict";
+import net from "net";
 import path from "path";
 import { createRequire } from "module";
 import { fileURLToPath } from "url";
@@ -114,12 +115,232 @@ function runUnitTests() {
     [{ path: "a.txt" }]
   );
 
-  // 5. Log redaction
-  const redacted = shimMod.redactForLog({ apiKey: "sk-12345", authToken: "secret-abc", ok: "yes" });
+  // 5. Log redaction (including MCP env {name, value} pairs)
+  const redacted = shimMod.redactForLog({
+    apiKey: "sk-12345",
+    authToken: "secret-abc",
+    env: [{ name: "ORCA_BRIDGE_TOKEN", value: "cap-xyz-999" }],
+    ok: "yes",
+  });
   assert.match(redacted, /\[REDACTED\]/);
-  assert.doesNotMatch(redacted, /sk-12345|secret-abc/);
+  assert.doesNotMatch(redacted, /sk-12345|secret-abc|cap-xyz-999/);
+
+  // 6. Orca CLI MCP bridge helpers
+  assert.equal(shimMod.shouldEnableOrcaCliBridge({}), false);
+  assert.equal(
+    shimMod.shouldEnableOrcaCliBridge({ ORCA_AGENT_SESSION_TOOL_TOKEN: "tok" }),
+    true
+  );
+  assert.equal(
+    shimMod.shouldEnableOrcaCliBridge({
+      ORCA_AGENT_SESSION_TOOL_TOKEN: "tok",
+      DOUBAO_ORCA_DISABLE_MCP_BRIDGE: "1",
+    }),
+    false
+  );
+  assert.equal(
+    shimMod.shouldEnableOrcaCliBridge({ DOUBAO_ORCA_ENABLE_MCP_BRIDGE: "1" }),
+    true
+  );
+
+  assert.deepEqual(
+    shimMod.normalizeOrcaCliArgs(["orca", "orchestration", "reply", "--id", "msg_1"]),
+    { ok: true, args: ["orchestration", "reply", "--id", "msg_1"] }
+  );
+  assert.equal(shimMod.normalizeOrcaCliArgs([]).ok, false);
+  assert.equal(shimMod.normalizeOrcaCliArgs([123]).ok, false);
+
+  assert.equal(
+    shimMod.promptNeedsOrcaCliNote([{ type: "text", text: "Fix the bug in app.js" }]),
+    false
+  );
+  assert.equal(
+    shimMod.promptNeedsOrcaCliNote([
+      { type: "text", text: "[Reply: orca orchestration reply --id msg_1 --body '...']" },
+    ]),
+    true
+  );
+
+  const mergedServers = shimMod.injectOrcaMcpServer(
+    [{ name: "orca_session_cli", command: "/bin/existing", args: [], env: [] }],
+    {
+      name: "orca_session_cli",
+      command: process.execPath,
+      args: ["/path/to/bridge.cjs"],
+      env: [{ name: "ORCA_BRIDGE_TOKEN", value: "cap" }],
+    }
+  );
+  assert.equal(mergedServers.length, 2);
+  assert.equal(mergedServers[0].name, "orca_session_cli");
+  assert.equal(mergedServers[1].name, "orca_session_cli_2");
 
   console.log("All offline unit tests PASSED!");
+}
+
+async function runBrokerIsolationTests() {
+  console.log("\n=== Offline Broker + Stdio MCP Bridge Isolation Tests ===");
+  const bridgePath = path.join(REPO_ROOT, "src", "orca-mcp-bridge.cjs");
+
+  const brokerA = await shimMod.startOrcaCliBroker({
+    env: { ...process.env, ORCA_AGENT_SESSION_TOOL_TOKEN: "secret-orca-tok-A" },
+    bridgePath,
+    executeCommand: ({ args, env, cwd }) => ({
+      ok: true,
+      exitCode: 0,
+      stdout: JSON.stringify({
+        owner: "A",
+        seenOrcaToken: env.ORCA_AGENT_SESSION_TOOL_TOKEN,
+        args,
+        cwd,
+      }),
+      stderr: "",
+    }),
+  });
+
+  const brokerB = await shimMod.startOrcaCliBroker({
+    env: { ...process.env, ORCA_AGENT_SESSION_TOOL_TOKEN: "secret-orca-tok-B" },
+    bridgePath,
+    executeCommand: ({ args, env, cwd }) => ({
+      ok: true,
+      exitCode: 0,
+      stdout: JSON.stringify({
+        owner: "B",
+        seenOrcaToken: env.ORCA_AGENT_SESSION_TOOL_TOKEN,
+        args,
+        cwd,
+      }),
+      stderr: "",
+    }),
+  });
+
+  // Verify Orca's tool token is NEVER placed in mcpServers[].env
+  const entryA = brokerA.buildMcpServerEntry();
+  const entryB = brokerB.buildMcpServerEntry();
+  assert.doesNotMatch(JSON.stringify(entryA), /secret-orca-tok-A/);
+  assert.doesNotMatch(JSON.stringify(entryB), /secret-orca-tok-B/);
+
+  function spawnMcpBridge(entry) {
+    const childEnv = { ...process.env };
+    delete childEnv.ORCA_AGENT_SESSION_TOOL_TOKEN;
+    for (const kv of entry.env) childEnv[kv.name] = kv.value;
+    const proc = spawn(entry.command, entry.args, {
+      stdio: ["pipe", "pipe", "pipe"],
+      env: childEnv,
+      windowsHide: true,
+    });
+    let buf = "";
+    let nextId = 1;
+    const pending = new Map();
+    proc.stdout.on("data", (d) => {
+      buf += d.toString("utf8");
+      let nl;
+      while ((nl = buf.indexOf("\n")) >= 0) {
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (!line) continue;
+        const msg = JSON.parse(line);
+        if (msg.id !== undefined && pending.has(msg.id)) {
+          const fn = pending.get(msg.id);
+          pending.delete(msg.id);
+          fn(msg);
+        }
+      }
+    });
+    const call = (method, params) => {
+      const id = nextId++;
+      return new Promise((resolve, reject) => {
+        const t = setTimeout(() => reject(new Error(`MCP timeout: ${method}`)), 10000);
+        pending.set(id, (msg) => {
+          clearTimeout(t);
+          if (msg.error) reject(new Error(JSON.stringify(msg.error)));
+          else resolve(msg.result);
+        });
+        proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
+      });
+    };
+    return { proc, call, kill: () => { try { proc.kill(); } catch {} } };
+  }
+
+  const bridgeA = spawnMcpBridge(entryA);
+  const bridgeB = spawnMcpBridge(entryB);
+
+  try {
+    const [initA, initB] = await Promise.all([
+      bridgeA.call("initialize", { protocolVersion: "2024-11-05" }),
+      bridgeB.call("initialize", { protocolVersion: "2024-11-05" }),
+    ]);
+    assert.equal(initA.serverInfo.name, "orca-mcp-bridge");
+    assert.equal(initB.serverInfo.name, "orca-mcp-bridge");
+
+    const listA = await bridgeA.call("tools/list", {});
+    assert.equal(listA.tools.length, 1);
+    assert.equal(listA.tools[0].name, "orca_cli");
+
+    // Concurrent calls through both bridges must hit their own brokers
+    const [callA, callB] = await Promise.all([
+      bridgeA.call("tools/call", {
+        name: "orca_cli",
+        arguments: { args: ["orchestration", "reply", "--id", "msg_A", "--body", "hi A"] },
+      }),
+      bridgeB.call("tools/call", {
+        name: "orca_cli",
+        arguments: { args: ["orca", "orchestration", "reply", "--id", "msg_B", "--body", "hi B"] },
+      }),
+    ]);
+
+    assert.equal(callA.isError, false);
+    assert.equal(callB.isError, false);
+    const parsedA = JSON.parse(callA.content[0].text);
+    const parsedB = JSON.parse(callB.content[0].text);
+    assert.equal(parsedA.owner, "A");
+    assert.equal(parsedA.seenOrcaToken, "secret-orca-tok-A");
+    assert.deepEqual(parsedA.args, ["orchestration", "reply", "--id", "msg_A", "--body", "hi A"]);
+    assert.equal(parsedB.owner, "B");
+    assert.equal(parsedB.seenOrcaToken, "secret-orca-tok-B");
+    assert.deepEqual(parsedB.args, ["orchestration", "reply", "--id", "msg_B", "--body", "hi B"]);
+
+    // Reject forged/wrong capability token directly against broker A
+    const badResp = await new Promise((resolve, reject) => {
+      const sock = net.createConnection(brokerA.endpoint);
+      let data = "";
+      sock.on("connect", () => {
+        sock.write(JSON.stringify({ token: "wrong-token", args: ["status"] }) + "\n");
+      });
+      sock.on("data", (c) => {
+        data += c.toString("utf8");
+        const nl = data.indexOf("\n");
+        if (nl !== -1) {
+          sock.end();
+          resolve(JSON.parse(data.slice(0, nl)));
+        }
+      });
+      sock.on("error", reject);
+    });
+    assert.equal(badResp.ok, false);
+    assert.equal(badResp.error, "unauthorized");
+
+    // Closing broker A must invalidate bridge A while keeping bridge B alive
+    await brokerA.close();
+    const afterCloseA = await bridgeA.call("tools/call", {
+      name: "orca_cli",
+      arguments: { args: ["status"] },
+    });
+    assert.equal(afterCloseA.isError, true);
+
+    const stillAliveB = await bridgeB.call("tools/call", {
+      name: "orca_cli",
+      arguments: { args: ["status"] },
+    });
+    assert.equal(stillAliveB.isError, false);
+    assert.equal(JSON.parse(stillAliveB.content[0].text).owner, "B");
+
+    console.log("All offline broker + MCP isolation tests PASSED!");
+  } finally {
+    bridgeA.kill();
+    bridgeB.kill();
+    await brokerA.close();
+    await brokerB.close();
+  }
 }
 
 async function runLiveTests() {
@@ -245,6 +466,7 @@ async function runLiveTests() {
 }
 
 runUnitTests();
+await runBrokerIsolationTests();
 if (process.argv.includes("--live")) {
   await runLiveTests();
 }

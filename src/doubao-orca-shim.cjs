@@ -8,13 +8,17 @@
  * to ByteDance's Doubao CLI (`@bytedance/doubao-cli`, native ACP v1 JSON-RPC).
  *
  * Environment variables:
- *   DOUBAO_CLI_ENTRY        Optional absolute path to @bytedance/doubao-cli/scripts/run.cjs
- *   DOUBAO_ORCA_SHIM_DEBUG  Set to "1" or "true" to emit redacted JSON-RPC debug logs to stderr
- *   DOUBAO_ORCA_SHIM_LOG    Optional file path to append redacted JSON-RPC debug logs
+ *   DOUBAO_CLI_ENTRY               Optional absolute path to @bytedance/doubao-cli/scripts/run.cjs
+ *   DOUBAO_ORCA_SHIM_DEBUG         Set to "1" or "true" to emit redacted JSON-RPC debug logs to stderr
+ *   DOUBAO_ORCA_SHIM_LOG           Optional file path to append redacted JSON-RPC debug logs
+ *   DOUBAO_ORCA_DISABLE_MCP_BRIDGE Set to "1" to disable the per-session Orca CLI stdio MCP broker
+ *   DOUBAO_ORCA_ENABLE_MCP_BRIDGE  Set to "1" to force-enable the broker even outside an Orca session
  */
 
 const { spawn } = require("child_process");
+const crypto = require("crypto");
 const fs = require("fs");
+const net = require("net");
 const os = require("os");
 const path = require("path");
 
@@ -52,7 +56,16 @@ const DEBUG_LOG_PATH = process.env.DOUBAO_ORCA_SHIM_LOG || "";
 
 function redactForLog(obj) {
   try {
-    const raw = JSON.stringify(obj, (key, val) => {
+    const raw = JSON.stringify(obj, function (key, val) {
+      if (
+        key === "value" &&
+        typeof val === "string" &&
+        this &&
+        typeof this.name === "string" &&
+        /token|secret|cookie|authorization|password|api[_-]?key/i.test(this.name)
+      ) {
+        return "[REDACTED]";
+      }
       if (typeof val === "string") {
         if (/token|secret|cookie|authorization|password|api[_-]?key/i.test(key)) {
           return "[REDACTED]";
@@ -288,6 +301,355 @@ function translateAcpArgs(rawArgs) {
   return doubaoArgs;
 }
 
+const ORCA_CLI_TOOL_RULE =
+  "[Orca CLI tool rule]\n" +
+  "When running any `orca` CLI command (such as `orca orchestration ...`, `orca bot ...`, `orca agent ...`), " +
+  "you MUST call the MCP tool `orca_cli` with an `args` array (e.g. `[\"orchestration\", \"reply\", \"--id\", \"...\", \"--body\", \"...\"]`) " +
+  "instead of the built-in shell tool, so Orca authenticates this exact session.";
+
+const ORCA_CLI_MAIL_NOTE =
+  "[Orca CLI note: Execute any `orca ...` command via the MCP tool `orca_cli` (passing `args` as an array) instead of the built-in shell so this exact Orca session identity is used.]\n";
+
+function shouldEnableOrcaCliBridge(env = process.env) {
+  if (
+    env.DOUBAO_ORCA_DISABLE_MCP_BRIDGE === "1" ||
+    env.DOUBAO_ORCA_DISABLE_MCP_BRIDGE === "true"
+  ) {
+    return false;
+  }
+  if (
+    env.DOUBAO_ORCA_ENABLE_MCP_BRIDGE === "1" ||
+    env.DOUBAO_ORCA_ENABLE_MCP_BRIDGE === "true"
+  ) {
+    return true;
+  }
+  return Boolean(
+    (env.ORCA_AGENT_SESSION_TOOL_TOKEN && env.ORCA_AGENT_SESSION_TOOL_TOKEN.trim()) ||
+      (env.ORCA_AGENT_SESSION_ID && env.ORCA_AGENT_SESSION_ID.trim()) ||
+      (env.ORCA_CLI_COMMAND && env.ORCA_CLI_COMMAND.trim())
+  );
+}
+
+function resolveOrcaCliExecutable(env = process.env) {
+  const configured = typeof env.ORCA_CLI_COMMAND === "string" ? env.ORCA_CLI_COMMAND.trim() : "";
+  if (configured) {
+    const unquoted = configured.replace(/^"(.*)"$/, "$1").trim();
+    if (process.platform === "win32" && /\.(cmd|bat)$/i.test(unquoted)) {
+      const exeSibling = unquoted.replace(/\.(cmd|bat)$/i, ".exe");
+      if (fs.existsSync(exeSibling)) return exeSibling;
+    }
+    return unquoted;
+  }
+  if (process.platform === "win32") {
+    const localAppData = env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local");
+    const installedExe = path.join(localAppData, "Programs", "orca", "resources", "bin", "orca.exe");
+    if (fs.existsSync(installedExe)) return installedExe;
+    return "orca.exe";
+  }
+  return "orca";
+}
+
+function normalizeOrcaCliArgs(rawArgs) {
+  if (!Array.isArray(rawArgs) || rawArgs.length === 0) {
+    return { ok: false, error: "args must be a non-empty array of strings" };
+  }
+  if (rawArgs.length > 128) {
+    return { ok: false, error: "too many arguments (max 128)" };
+  }
+  let totalLen = 0;
+  for (const item of rawArgs) {
+    if (typeof item !== "string") {
+      return { ok: false, error: "every argument must be a string" };
+    }
+    totalLen += item.length;
+    if (totalLen > 262144) {
+      return { ok: false, error: "arguments exceed 256 KiB size limit" };
+    }
+  }
+  let args = rawArgs.slice();
+  if (args.length > 1 && /^(?:orca|orca\.exe|orca\.cmd|orca-ide)$/i.test(args[0].trim())) {
+    args = args.slice(1);
+  }
+  return { ok: true, args };
+}
+
+function promptNeedsOrcaCliNote(promptBlocks) {
+  if (!Array.isArray(promptBlocks)) return false;
+  for (const block of promptBlocks) {
+    if (!block || block.type !== "text" || typeof block.text !== "string") continue;
+    if (
+      block.text.includes("[Agent mail.") ||
+      block.text.includes("[Reply: orca ") ||
+      /\borca\s+(?:orchestration|bot)\b/.test(block.text)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function injectOrcaMcpServer(existingServers, brokerEntry) {
+  const list = Array.isArray(existingServers) ? existingServers.slice() : [];
+  if (!brokerEntry) return list;
+  const usedNames = new Set(
+    list.map((s) => (s && typeof s.name === "string" ? s.name : "")).filter(Boolean)
+  );
+  let name = brokerEntry.name || "orca_session_cli";
+  let suffix = 2;
+  while (usedNames.has(name)) {
+    name = `${brokerEntry.name || "orca_session_cli"}_${suffix++}`;
+  }
+  list.push({ ...brokerEntry, name });
+  return list;
+}
+
+function verifyCapabilityToken(expected, received) {
+  if (typeof expected !== "string" || typeof received !== "string") return false;
+  const a = Buffer.from(expected, "utf8");
+  const b = Buffer.from(received, "utf8");
+  if (a.length === 0 || a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
+function startOrcaCliBroker(options = {}) {
+  const env = options.env || process.env;
+  const getDefaultCwd = options.getDefaultCwd || (() => process.cwd());
+  const bridgePath = options.bridgePath || path.join(__dirname, "orca-mcp-bridge.cjs");
+  const orcaExecutable = options.orcaExecutable || resolveOrcaCliExecutable(env);
+  const executeCommand = options.executeCommand || null;
+
+  const capabilityToken = crypto.randomBytes(32).toString("hex");
+  const suffix = `${process.pid}-${crypto.randomBytes(8).toString("hex")}`;
+  const endpoint =
+    process.platform === "win32"
+      ? `\\\\.\\pipe\\orca-doubao-broker-${suffix}`
+      : path.join(os.tmpdir(), `orca-doubao-broker-${suffix}.sock`);
+
+  const MAX_REQUEST_BYTES = 512 * 1024;
+  const MAX_OUTPUT_BYTES = 1024 * 1024;
+  const activeSockets = new Set();
+  const activeChildren = new Set();
+  let closed = false;
+
+  function runOrca(args, cwd, timeoutMs) {
+    if (executeCommand) {
+      return Promise.resolve(executeCommand({ executable: orcaExecutable, args, cwd, env, timeoutMs }));
+    }
+    return new Promise((resolve) => {
+      let stdout = "";
+      let stderr = "";
+      let stdoutTruncated = false;
+      let stderrTruncated = false;
+      let timedOut = false;
+      let settled = false;
+
+      const useCmdWrapper =
+        process.platform === "win32" && /\.(cmd|bat)$/i.test(orcaExecutable);
+      const spawnBin = useCmdWrapper ? "cmd.exe" : orcaExecutable;
+      const spawnArgs = useCmdWrapper ? ["/d", "/s", "/c", orcaExecutable, ...args] : args;
+
+      let child;
+      try {
+        child = spawn(spawnBin, spawnArgs, {
+          cwd,
+          env,
+          shell: false,
+          windowsHide: true,
+        });
+      } catch (err) {
+        resolve({ ok: false, exitCode: 1, stdout: "", stderr: "", error: err.message });
+        return;
+      }
+
+      activeChildren.add(child);
+      const timer = setTimeout(() => {
+        timedOut = true;
+        try {
+          child.kill();
+        } catch {}
+      }, timeoutMs);
+
+      const finish = (result) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        activeChildren.delete(child);
+        resolve(result);
+      };
+
+      child.stdout.on("data", (chunk) => {
+        if (stdoutTruncated) return;
+        const text = chunk.toString("utf8");
+        if (Buffer.byteLength(stdout, "utf8") + Buffer.byteLength(text, "utf8") > MAX_OUTPUT_BYTES) {
+          stdoutTruncated = true;
+          stdout += "\n...[stdout truncated at 1 MiB]";
+        } else {
+          stdout += text;
+        }
+      });
+
+      child.stderr.on("data", (chunk) => {
+        if (stderrTruncated) return;
+        const text = chunk.toString("utf8");
+        if (Buffer.byteLength(stderr, "utf8") + Buffer.byteLength(text, "utf8") > MAX_OUTPUT_BYTES) {
+          stderrTruncated = true;
+          stderr += "\n...[stderr truncated at 1 MiB]";
+        } else {
+          stderr += text;
+        }
+      });
+
+      child.on("error", (err) => {
+        finish({
+          ok: false,
+          exitCode: 1,
+          stdout,
+          stderr,
+          error: `Failed to spawn ${orcaExecutable}: ${err.message}`,
+          timedOut,
+        });
+      });
+
+      child.on("close", (code, signal) => {
+        finish({
+          ok: !timedOut && code === 0,
+          exitCode: typeof code === "number" ? code : 1,
+          signal: signal || undefined,
+          stdout,
+          stderr,
+          timedOut,
+        });
+      });
+    });
+  }
+
+  const server = net.createServer((sock) => {
+    activeSockets.add(sock);
+    sock.on("close", () => activeSockets.delete(sock));
+    sock.on("error", () => activeSockets.delete(sock));
+
+    let buf = "";
+    let handled = false;
+
+    const reply = (payload) => {
+      try {
+        sock.end(JSON.stringify(payload) + "\n");
+      } catch {}
+    };
+
+    sock.on("data", (chunk) => {
+      if (handled) return;
+      buf += chunk.toString("utf8");
+      if (Buffer.byteLength(buf, "utf8") > MAX_REQUEST_BYTES) {
+        handled = true;
+        reply({ ok: false, error: "request too large" });
+        return;
+      }
+      const nl = buf.indexOf("\n");
+      if (nl === -1) return;
+      handled = true;
+
+      if (closed) {
+        reply({ ok: false, error: "broker_closed" });
+        return;
+      }
+
+      let req;
+      try {
+        req = JSON.parse(buf.slice(0, nl));
+      } catch {
+        reply({ ok: false, error: "invalid_json" });
+        return;
+      }
+
+      if (!verifyCapabilityToken(capabilityToken, req?.token)) {
+        debugLog("broker-reject", { reason: "unauthorized" });
+        reply({ ok: false, error: "unauthorized" });
+        return;
+      }
+
+      const norm = normalizeOrcaCliArgs(req.args);
+      if (!norm.ok) {
+        reply({ ok: false, error: norm.error });
+        return;
+      }
+
+      const requestedCwd = typeof req.cwd === "string" ? req.cwd.trim() : "";
+      const fallbackCwd = getDefaultCwd() || process.cwd();
+      const cwd =
+        requestedCwd && fs.existsSync(requestedCwd)
+          ? requestedCwd
+          : fs.existsSync(fallbackCwd)
+            ? fallbackCwd
+            : process.cwd();
+      const timeoutMs = Math.min(Math.max(Number(req.timeoutMs) || 60000, 1000), 120000);
+
+      debugLog("broker-exec", { args: norm.args, cwd, timeoutMs });
+      runOrca(norm.args, cwd, timeoutMs).then((res) => {
+        debugLog("broker-result", { ok: res.ok, exitCode: res.exitCode, timedOut: res.timedOut });
+        reply(res);
+      });
+    });
+  });
+
+  function close() {
+    if (closed) return Promise.resolve();
+    closed = true;
+    for (const child of activeChildren) {
+      try {
+        child.kill();
+      } catch {}
+    }
+    activeChildren.clear();
+    for (const sock of activeSockets) {
+      try {
+        sock.destroy();
+      } catch {}
+    }
+    activeSockets.clear();
+    return new Promise((resolve) => {
+      server.close(() => {
+        if (process.platform !== "win32") {
+          try {
+            fs.unlinkSync(endpoint);
+          } catch {}
+        }
+        resolve();
+      });
+    });
+  }
+
+  return new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(endpoint, () => {
+      server.removeListener("error", reject);
+      if (process.platform !== "win32") {
+        try {
+          fs.chmodSync(endpoint, 0o600);
+        } catch {}
+      }
+      resolve({
+        endpoint,
+        token: capabilityToken,
+        bridgePath,
+        orcaExecutable,
+        close,
+        buildMcpServerEntry() {
+          return {
+            name: "orca_session_cli",
+            command: process.execPath,
+            args: [bridgePath],
+            env: [
+              { name: "ORCA_BRIDGE_ENDPOINT", value: endpoint },
+              { name: "ORCA_BRIDGE_TOKEN", value: capabilityToken },
+            ],
+          };
+        },
+      });
+    });
+  });
+}
+
 function runAcpProxy(rawArgs) {
   const doubaoArgs = translateAcpArgs(rawArgs);
   debugLog("spawn-acp", { rawArgs, doubaoArgs });
@@ -299,6 +661,50 @@ function runAcpProxy(rawArgs) {
 
   const sessions = new Map();
   const pending = new Map();
+  let defaultCwd = process.cwd();
+  let broker = null;
+  let brokerReady = true;
+  const queuedLines = [];
+
+  const bridgePath = path.join(__dirname, "orca-mcp-bridge.cjs");
+  if (shouldEnableOrcaCliBridge(process.env) && fs.existsSync(bridgePath)) {
+    brokerReady = false;
+    startOrcaCliBroker({
+      env: process.env,
+      getDefaultCwd: () => defaultCwd,
+      bridgePath,
+    })
+      .then((started) => {
+        broker = started;
+        brokerReady = true;
+        debugLog("broker-started", { endpoint: started.endpoint, orcaExecutable: started.orcaExecutable });
+        drainQueuedLines();
+      })
+      .catch((err) => {
+        brokerReady = true;
+        debugLog("broker-start-failed", { error: err?.message || String(err) });
+        drainQueuedLines();
+      });
+  }
+
+  function cleanupBroker() {
+    if (broker) {
+      const b = broker;
+      broker = null;
+      b.close().catch(() => {});
+    }
+  }
+
+  function drainQueuedLines() {
+    while (queuedLines.length > 0) {
+      const line = queuedLines.shift();
+      try {
+        handleOrcaMessage(JSON.parse(line));
+      } catch {
+        // Ignore malformed lines
+      }
+    }
+  }
 
   function getSession(sessionId) {
     let s = sessions.get(sessionId);
@@ -349,6 +755,9 @@ function runAcpProxy(rawArgs) {
     const idKey = msg.id !== undefined ? String(msg.id) : null;
 
     if (method === "session/new" || method === "session/load") {
+      if (typeof params.cwd === "string" && params.cwd.trim()) {
+        defaultCwd = params.cwd.trim();
+      }
       if (idKey !== null) {
         pending.set(idKey, {
           kind: "session_open",
@@ -356,6 +765,17 @@ function runAcpProxy(rawArgs) {
           origId: msg.id,
           sessionId: params.sessionId || null,
         });
+      }
+      if (broker) {
+        const augmented = {
+          ...msg,
+          params: {
+            ...params,
+            mcpServers: injectOrcaMcpServer(params.mcpServers, broker.buildMcpServerEntry()),
+          },
+        };
+        writeToDoubao(augmented);
+        return;
       }
       writeToDoubao(msg);
       return;
@@ -479,18 +899,33 @@ function runAcpProxy(rawArgs) {
     if (method === "session/prompt") {
       const sid = params.sessionId;
       const session = getSession(sid);
-      if (!session.instructionsInjected && Array.isArray(params.prompt)) {
-        session.instructionsInjected = true;
-        const standingInstructions = readCopilotInstructions();
-        if (standingInstructions) {
+      if (Array.isArray(params.prompt)) {
+        const prefixes = [];
+        const suffixes = [];
+        if (!session.instructionsInjected) {
+          session.instructionsInjected = true;
+          const standingInstructions = readCopilotInstructions();
+          if (standingInstructions) {
+            prefixes.push(`[Workspace instructions]\n${standingInstructions}\n`);
+          }
+          if (broker) {
+            suffixes.push(`\n${ORCA_CLI_TOOL_RULE}`);
+          }
+        } else if (broker && promptNeedsOrcaCliNote(params.prompt)) {
+          suffixes.push(`\n${ORCA_CLI_MAIL_NOTE.trimEnd()}`);
+        }
+
+        if (prefixes.length > 0 || suffixes.length > 0) {
+          const nextPrompt = [
+            ...(prefixes.length > 0 ? [{ type: "text", text: prefixes.join("\n") }] : []),
+            ...params.prompt,
+            ...(suffixes.length > 0 ? [{ type: "text", text: suffixes.join("\n") }] : []),
+          ];
           const cloned = {
             ...msg,
             params: {
               ...params,
-              prompt: [
-                { type: "text", text: `[Workspace instructions]\n${standingInstructions}\n` },
-                ...params.prompt,
-              ],
+              prompt: nextPrompt,
             },
           };
           writeToDoubao(cloned);
@@ -661,6 +1096,10 @@ function runAcpProxy(rawArgs) {
       const line = inBuf.slice(0, idx).trim();
       inBuf = inBuf.slice(idx + 1);
       if (!line) continue;
+      if (!brokerReady) {
+        queuedLines.push(line);
+        continue;
+      }
       try {
         handleOrcaMessage(JSON.parse(line));
       } catch {
@@ -669,6 +1108,7 @@ function runAcpProxy(rawArgs) {
     }
   });
   process.stdin.on("end", () => {
+    cleanupBroker();
     try {
       child.stdin.end();
     } catch {}
@@ -692,6 +1132,7 @@ function runAcpProxy(rawArgs) {
   });
 
   child.on("exit", (code, signal) => {
+    cleanupBroker();
     if (signal) {
       process.kill(process.pid, signal);
     } else {
@@ -700,12 +1141,14 @@ function runAcpProxy(rawArgs) {
   });
 
   child.on("error", (err) => {
+    cleanupBroker();
     process.stderr.write(`[orca-doubao-bridge] failed to spawn doubao: ${err.message}\n`);
     process.exit(1);
   });
 
   for (const sig of ["SIGINT", "SIGTERM"]) {
     process.on(sig, () => {
+      cleanupBroker();
       try {
         child.kill(sig);
       } catch {}
@@ -830,6 +1273,13 @@ if (require.main === module) {
     buildOrcaModes,
     sanitizeToolUpdate,
     redactForLog,
+    shouldEnableOrcaCliBridge,
+    resolveOrcaCliExecutable,
+    normalizeOrcaCliArgs,
+    promptNeedsOrcaCliNote,
+    injectOrcaMcpServer,
+    verifyCapabilityToken,
+    startOrcaCliBroker,
     MODE_AGENT,
     MODE_PLAN,
   };

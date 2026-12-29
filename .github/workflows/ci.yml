@@ -22,6 +22,7 @@ jobs:
       - name: Syntax check all scripts
         run: |
           node --check src/doubao-orca-shim.cjs
+          node --check src/orca-mcp-bridge.cjs
           node --check scripts/configure-orca-copilot.mjs
           node --check scripts/patch-orca-ui.mjs
           node --check test/test-shim.mjs
