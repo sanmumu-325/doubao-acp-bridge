@@ -17,10 +17,16 @@
 
 将字节跳动 **豆包 CLI（`@bytedance/doubao-cli`）** 以 **原生 Chat（ACP v1）+ 终端 CLI** 方式接入 **StablyAI Orca IDE** 的零依赖双向协议代理。
 
-> 解决在 Orca 中使用豆包 CLI 时遇到的 `Unknown TUI agent "doubao"`、无法进入原生 Chat / Bot 界面、无法拉取模型与推理强度（`effort`）、权限模式与 Plan 模式不兼容等问题。（注：Orca 上游正在 `#90052` 中推进自定义 ACP/CLI 智能体，在正式版发布前或需要协议转译时可直接用本桥接层。）
+> 解决在 Orca 中使用豆包 CLI 时遇到的 `Unknown TUI agent "doubao"`、无法进入原生 Chat / Bot 界面、无法拉取模型与推理强度（`effort`）、权限模式与 Plan 模式不兼容以及多会话 `orca` CLI 身份串台等问题。（注：Orca 上游正在 `#90052` 中推进自定义 ACP/CLI 智能体，在正式版发布前或需要协议转译时可直接用本桥接层。）
+
+> **模型与成本亮点**：接入后可在 Orca 中直接调用豆包 CLI 账号下的 **20+ 款模型**（豆包 2.2 / Kimi K3.1 / Qwen 4 Max / GLM 5.4 / DeepSeek 等）。目前 **`DeepSeek V4.1 Flash`（`1214`）有限时 `0.01x` 超低倍率**，配合豆包订阅的 **「小额免费」** 活动与赠送额度，日常代码辅助、Bot 巡检与多轮协作的单次消耗极低，大量小额调用直接显示免费*（具体倍率与活动有效期以豆包官方页面为准）*。
 
 <p align="center">
   <img src="./docs/demo.png" width="760" alt="Orca IDE 中原生选择豆包 CLI、20+ 模型与推理强度效果截图" />
+</p>
+
+<p align="center">
+  <img src="./docs/billing-free.png" width="520" alt="豆包订阅中 Orca 实际调用命中「小额免费」记录截图" />
 </p>
 
 > **免责声明**：本项目为独立社区适配工具，与 **ByteDance（字节跳动 / 豆包）** 及 **StablyAI（Orca）** 官方无任何隶属关系。本项目不绕过任何登录鉴权或付费机制，仓库中仅包含 AI 生成的示例二次元头像（`docs/avatar.jpg`），不附带第三方官方版权图标。

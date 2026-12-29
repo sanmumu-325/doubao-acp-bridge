@@ -15,10 +15,16 @@
   <a href="./README.md">简体中文</a> | <strong>English</strong>
 </p>
 
-Zero-dependency bidirectional **ACP v1 JSON-RPC** bridge and CLI adapter to use ByteDance's **Doubao CLI (`@bytedance/doubao-cli`)** inside **StablyAI Orca IDE** — with Native Chat UI, Bots, live model & reasoning effort discovery, 3-tier permissions, Plan mode, tool approval, and cross-process session resume.
+Zero-dependency bidirectional **ACP v1 JSON-RPC** bridge and CLI adapter to use ByteDance's **Doubao CLI (`@bytedance/doubao-cli`)** inside **StablyAI Orca IDE** — with Native Chat UI, Bots, live model & reasoning effort discovery, 3-tier permissions, Plan mode, tool approval, cross-process session resume, and per-session MCP CLI isolation.
+
+> **Why connect Doubao CLI to Orca?** Besides unlocking **20+ models** (Doubao 2.2, Kimi K3.1, Qwen 4 Max, GLM 5.4, DeepSeek, etc.) natively inside Orca, **`DeepSeek V4.1 Flash (1214)` currently has a limited-time `0.01x` multiplier**, and Doubao subscription's **Small-Usage Free (`小额免费`)** promotion makes everyday coding, Bot checks, and multi-turn orchestration virtually free across small turns *(exact multipliers and promotional periods are subject to ByteDance Doubao's official terms)*.
 
 <p align="center">
   <img src="./docs/demo.png" width="760" alt="Doubao CLI running natively inside Orca IDE with 20+ models and reasoning effort selector" />
+</p>
+
+<p align="center">
+  <img src="./docs/billing-free.png" width="520" alt="Doubao subscription billing history showing Orca turns waived under the Small-Usage Free promotion" />
 </p>
 
 > **Disclaimer**: Independent community project unaffiliated with **ByteDance (Doubao)** or **StablyAI (Orca)**. Does not bypass any authentication or billing controls, and bundles no third-party copyrighted icons (`docs/avatar.jpg` is an AI-generated sample anime avatar).
