@@ -15,7 +15,7 @@
   <strong>简体中文</strong> | <a href="./README.en.md">English</a>
 </p>
 
-将字节跳动 **豆包 CLI（`@bytedance/doubao-cli`）** 以 **原生 Chat（ACP v1）+ 终端 CLI** 方式接入 **StablyAI Orca IDE** 的零依赖双向协议代理。
+将字节跳动 **豆包 CLI（`@bytedance/doubao-cli`）** 以 **原生 Chat（ACP v1）+ 终端 CLI** 方式接入 **StablyAI Orca IDE**、**T3 Code** 及任意 **通用 ACP 客户端** 的零依赖双向协议代理。
 
 > 解决在 Orca 中使用豆包 CLI 时遇到的 `Unknown TUI agent "doubao"`、无法进入原生 Chat / Bot 界面、无法拉取模型与推理强度（`effort`）、权限模式与 Plan 模式不兼容以及多会话 `orca` CLI 身份串台等问题。（注：Orca 上游正在 `#90052` 中推进自定义 ACP/CLI 智能体，在正式版发布前或需要协议转译时可直接用本桥接层。）
 
@@ -74,6 +74,7 @@ bin/doubao-orca-shim(.cmd) ──► src/doubao-orca-shim.cjs
 | UI 名称/图标改回“豆包” | ⚠️ 可选补丁 | 默认界面显示为 `GitHub Copilot`；可选使用 `scripts/patch-orca-ui.mjs`（见下文） |
 | 终端模式 `-i <prompt>` 初始提示 | ⚠️ 单次执行 | 映射为 `doubao -p <prompt>`（执行后退出）；无初始提示时正常进入 TUI |
 | 多智能体编排 / Bot 群聊互调 `orca` CLI | ✅ 已实测（MCP Broker） | `v0.2.0` 新增每会话独立 Named Pipe / Unix Socket Broker + `orca_cli` stdio MCP 工具，已在 Orca 桌面端双豆包并发双向 `send`/`reply` 实测通过、零 `consumer_fenced`（若模型偶尔误用内置 Shell 仍受上游单例守护进程限制，见下文） |
+| T3 Code & 通用 ACP 客户端支持 | 🧪 已实现（`v0.3.0`） | 新增纯 Node 入口 `bin/doubao-acp-bridge.js`、`--client=t3\|generic\|orca`、显式 ACP v1 协商、以及基于 Named Pipe / Unix Socket 的 HTTP-to-stdio MCP 桥（已通过双并发 `doubao --acp` HTTP/SSE `tools/call` 真机回归，欢迎在 T3 Code UI 中反馈） |
 
 ---
 
@@ -115,6 +116,52 @@ npm run config:set
 # 一键撤回
 npm run config:clear
 ```
+
+---
+
+## 在 T3 Code 及其他通用 ACP 客户端中使用（`v0.3.0`）
+
+针对直接拉起可执行文件 + 逐行字面参数、不经 shell 展开的客户端（如 [T3 Code](https://github.com/pingdotgg/t3code)、Zed 或未来的 Orca Custom ACP），本仓库提供客户端无关的纯 Node 入口 **`bin/doubao-acp-bridge.js`**（无需 `.cmd` 包装、无需占用 Orca 的 `copilot` 槽位）：
+
+### 1. 在 T3 Code UI 中配置
+打开 **Settings → Providers → Add provider → Set up manually → Run a local command**：
+- **Command**：`node`（或 Node.js 绝对路径，如 `C:\Program Files\nodejs\node.exe`）
+- **Arguments（逐行填写）**：
+  ```text
+  C:\path\to\orca-doubao-bridge\bin\doubao-acp-bridge.js
+  --client=t3
+  ```
+  *(不传 `--client=t3` 也会通过 `T3CODE_THREAD_ID` / `T3_ACP_MCP_ENDPOINT` 或 `initialize.clientInfo.name` 自动识别为 `t3` 模式；其他 ACP 客户端可传 `--client=generic`，还可通过 `--instructions-file <路径>` 附加常驻指令文件。)*
+
+参考 `providerInstances` 配置形状（以 T3 Code 实际设置字段为准）：
+```jsonc
+// ~/.t3/userdata/settings.json
+{
+  "providerInstances": {
+    "doubao": {
+      "driver": "acpRegistry",
+      "displayName": "豆包 CLI",
+      "enabled": true,
+      "config": {
+        "source": "local",
+        "commandPath": "node",
+        "commandArgs": [
+          "C:\\path\\to\\orca-doubao-bridge\\bin\\doubao-acp-bridge.js",
+          "--client=t3"
+        ]
+      }
+    }
+  }
+}
+```
+
+### 2. `v0.3.0` 在 T3 Code / 通用模式下的核心适配
+- **跳过 Orca 专属改写**：不合成 Orca 的 `allow_all` 与 `#agent/#plan` URL，不注入 `orca_cli` 工具和 Orca 提示规则，直接透传豆包原生 `modes`（含 `plan`，天然匹配 T3 Code 的 Plan/Build 切换）与 `configOptions`。
+- **显式 ACP v1 协商**：当客户端优先发 `protocolVersion: 2`（如 T3 Code）或缺少 `clientInfo.name` 时，自动规整为 ACP v1 并向客户端声明 `mcpCapabilities.http: true`。
+- **通用 HTTP-to-stdio MCP 桥（经 Named Pipe / Unix Socket Broker）**：
+  - 豆包 CLI 只接受 stdio MCP（拒绝 HTTP/SSE），且在 Windows 下 `doubao_mcp_helper.exe` 会阻止子进程直连 `127.0.0.1` TCP（导致 T3 自带的 `acp-mcp-bridge` 子进程也会连接失败）。
+  - `v0.3.0` 会自动拦截 `session/new` / `session/load` 中的 **原始 HTTP MCP 服务** 以及 **T3 Code 的 `acp-mcp-bridge` 条目**（含 `T3_ACP_MCP_ENDPOINT` / `T3_ACP_MCP_AUTHORIZATION` / `T3_ACP_MCP_TOOL_EXPOSURE`），将其重写为经本地 Named Pipe / Unix Socket 回连当前 shim 主进程的 `src/http-mcp-bridge.cjs`：由 shim 主进程代发 Streamable HTTP（支持 JSON、SSE `text/event-stream`、服务端 `ping`、`t3-tool-exposure`、`server/discover` 兼容回退及会话关闭 `DELETE`），**绝不把授权头暴露给 MCP 子进程**。
+- **并发隔离边界（客观说明）**：经由 MCP 桥转发的 `t3-code` 及用户 HTTP MCP 工具均按线程完全隔离（已通过双并发 `doubao --acp` 实机 JSON/SSE `tools/call` 回归）；但若模型通过豆包内置 Shell 命令直接读取进程环境里的 `T3CODE_THREAD_ID` / `T3_ACP_MCP_CALL`，仍受限于豆包上游单例 `doubao.exe --type=service` 守护进程。
 
 ---
 
@@ -173,6 +220,9 @@ npm run ui:status
 
 - `DOUBAO_ORCA_SHIM_DEBUG=1`：输出到 `stderr`
 - `DOUBAO_ORCA_SHIM_LOG=/path/to/shim.log`：追加写入指定日志文件
+- `DOUBAO_BRIDGE_CLIENT=auto|orca|t3|generic`：强制指定客户端模式（等价于 `--client=...`）
+- `DOUBAO_BRIDGE_INSTRUCTIONS_FILE=/path/to/rules.md`：附加常驻指令文件（等价于 `--instructions-file`）
+- `DOUBAO_BRIDGE_DISABLE_HTTP_MCP=1`：关闭 HTTP-to-stdio MCP 桥
 - `DOUBAO_CLI_ENTRY=/path/to/@bytedance/doubao-cli/scripts/run.cjs`：手动指定豆包 CLI 入口路径（当自动探测找不到时使用）
 
 ---
@@ -182,11 +232,13 @@ npm run ui:status
 ```text
 orca-doubao-bridge/
 ├── bin/
-│   ├── doubao-orca-shim          # macOS / Linux 启动入口
-│   └── doubao-orca-shim.cmd      # Windows 启动入口
+│   ├── doubao-acp-bridge.js      # 客户端无关的纯 Node.js ACP v1 入口（推荐 T3 Code / 通用客户端）
+│   ├── doubao-orca-shim          # macOS / Linux 启动入口（兼容 Orca CLI + ACP）
+│   └── doubao-orca-shim.cmd      # Windows 启动入口（兼容 Orca CLI + ACP）
 ├── src/
-│   ├── doubao-orca-shim.cjs      # ACP v1 双向代理、CLI 转译 & Per-Shim IPC Broker
-│   └── orca-mcp-bridge.cjs       # 按会话注入的 stdio MCP Bridge（orca_cli 工具）
+│   ├── doubao-orca-shim.cjs      # ACP v1 双向代理、多客户端分支 & Per-Shim IPC Broker
+│   ├── orca-mcp-bridge.cjs       # Orca 专属 stdio MCP Bridge（orca_cli 工具）
+│   └── http-mcp-bridge.cjs       # 通用 HTTP-to-stdio MCP Bridge（经 Named Pipe / Unix Socket）
 ├── scripts/
 │   ├── configure-orca-copilot.mjs # 可选：离线写入 Orca profile-state.db
 │   └── patch-orca-ui.mjs          # 可选：等字节长度 UI 改名改图标补丁（带备份回滚）

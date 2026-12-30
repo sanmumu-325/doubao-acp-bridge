@@ -21,8 +21,10 @@ jobs:
         run: npm test
       - name: Syntax check all scripts
         run: |
+          node --check bin/doubao-acp-bridge.js
           node --check src/doubao-orca-shim.cjs
           node --check src/orca-mcp-bridge.cjs
+          node --check src/http-mcp-bridge.cjs
           node --check scripts/configure-orca-copilot.mjs
           node --check scripts/patch-orca-ui.mjs
           node --check test/test-shim.mjs

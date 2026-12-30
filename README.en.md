@@ -15,7 +15,7 @@
   <a href="./README.md">简体中文</a> | <strong>English</strong>
 </p>
 
-Zero-dependency bidirectional **ACP v1 JSON-RPC** bridge and CLI adapter to use ByteDance's **Doubao CLI (`@bytedance/doubao-cli`)** inside **StablyAI Orca IDE** — with Native Chat UI, Bots, live model & reasoning effort discovery, 3-tier permissions, Plan mode, tool approval, cross-process session resume, and per-session MCP CLI isolation.
+Zero-dependency bidirectional **ACP v1 JSON-RPC** bridge and HTTP-to-stdio MCP broker to use ByteDance's **Doubao CLI (`@bytedance/doubao-cli`)** inside **StablyAI Orca IDE**, **T3 Code**, and generic **ACP clients** — with Native Chat UI, Bots, live model & reasoning effort discovery, 3-tier permissions, Plan mode, tool approval, cross-process session resume, and per-session MCP isolation.
 
 > **Why connect Doubao CLI to Orca?** Besides unlocking **20+ models** (Doubao 2.2, Kimi K3.1, Qwen 4 Max, GLM 5.4, DeepSeek, etc.) natively inside Orca, **`DeepSeek V4.1 Flash (1214)` currently has a limited-time `0.01x` multiplier**, and Doubao subscription's **Small-Usage Free (`小额免费`)** promotion makes everyday coding, Bot checks, and multi-turn orchestration virtually free across small turns *(exact multipliers and promotional periods are subject to ByteDance Doubao's official terms)*.
 
@@ -73,6 +73,7 @@ Verified end-to-end on Windows 11 + Orca `1.4.326` + `@bytedance/doubao-cli@2.42
 | Rename UI label & icon to Doubao | ⚠️ Optional patch | Default UI shows `GitHub Copilot`; optional exact-byte-length patch included |
 | Terminal `-i <prompt>` initial prompt | ⚠️ One-shot | Maps to `doubao -p <prompt>`; bare launch enters interactive TUI |
 | Multi-agent orchestration / Bot `orca` CLI calls | ✅ Verified (MCP broker) | `v0.2.0` injects a per-shim Named Pipe / Unix Socket broker + `orca_cli` stdio MCP tool; verified end-to-end across 2 concurrent Orca Doubao sessions (`send` → auto-wake → `reply`) with zero `consumer_fenced` (built-in shell fallback still subject to upstream singleton daemon; see below) |
+| T3 Code & generic ACP clients | 🧪 Implemented (`v0.3.0`) | Standalone Node entry `bin/doubao-acp-bridge.js`, `--client=t3\|generic\|orca`, explicit ACP v1 negotiation, and Named Pipe / Unix Socket HTTP-to-stdio MCP bridging (verified via live dual-thread `doubao --acp` JSON/SSE `tools/call` regression; live T3 Code UI feedback welcome in `#1`) |
 
 ---
 
@@ -99,6 +100,30 @@ Verified end-to-end on Windows 11 + Orca `1.4.326` + `@bytedance/doubao-cli@2.42
    - **Windows**: `<repo>\bin\doubao-orca-shim.cmd`
    - **macOS / Linux**: `<repo>/bin/doubao-orca-shim` (run `chmod +x bin/doubao-orca-shim` first)
 4. Save and click **Re-detect**.
+
+---
+
+## Using with T3 Code & Generic ACP Clients (`v0.3.0`)
+
+For ACP clients that invoke an executable + literal argument array directly without shell expansion (such as [T3 Code](https://github.com/pingdotgg/t3code), Zed, or Orca's upcoming Custom ACP), use the standalone Node entry **`bin/doubao-acp-bridge.js`** (no `.cmd` wrapper and no need to occupy Orca's `copilot` slot):
+
+### T3 Code Setup
+In T3 Code, open **Settings → Providers → Add provider → Set up manually → Run a local command**:
+- **Command**: `node` (or absolute path to `node.exe`)
+- **Arguments** (one per line):
+  ```text
+  C:\path\to\orca-doubao-bridge\bin\doubao-acp-bridge.js
+  --client=t3
+  ```
+  *(`--client=t3` is also auto-detected from `T3CODE_THREAD_ID` / `T3_ACP_MCP_ENDPOINT` or `initialize.clientInfo.name`; use `--client=generic` for other ACP clients, and optionally `--instructions-file <path>` for standing instructions.)*
+
+### What `v0.3.0` Handles for T3 Code / Generic Clients
+- **No Orca-specific option synthesis**: In `t3` / `generic` mode, skips Orca's synthetic `allow_all` and `#agent/#plan` URLs, skips `orca_cli` injection, and passes through Doubao's native `modes` (including `plan`, matching T3 Code's Plan/Build toggle) and `configOptions`.
+- **Explicit ACP v1 negotiation**: Normalizes ACP v2 preview `initialize` requests to `protocolVersion: 1` (ensuring a non-empty `clientInfo.name`) and advertises `mcpCapabilities.http: true`.
+- **Named Pipe / Unix Socket HTTP-to-stdio MCP broker (`src/http-mcp-bridge.cjs`)**:
+  - Doubao CLI only accepts stdio MCP servers, and on Windows `doubao_mcp_helper.exe` blocks loopback TCP (`127.0.0.1`), which breaks direct stdio-to-HTTP bridges like T3's `acp-mcp-bridge`.
+  - `v0.3.0` intercepts both raw ACP `{ type: "http", url, headers }` entries and T3 Code's `acp-mcp-bridge` stdio entries (carrying `T3_ACP_MCP_ENDPOINT` / `T3_ACP_MCP_AUTHORIZATION` / `T3_ACP_MCP_TOOL_EXPOSURE`), routing them through the owning shim's Named Pipe / Unix Socket broker. The shim parent performs the Streamable HTTP requests (`application/json`, `text/event-stream` SSE, server-initiated `ping`, `t3-tool-exposure`, `server/discover` fallback, and `DELETE` teardown) **without ever exposing auth tokens to MCP subprocesses**.
+- **Concurrency boundary**: Per-thread MCP tools (`t3-code` and routed HTTP MCP servers) are strictly isolated per shim (verified live across 2 concurrent `doubao --acp` sessions). Shell commands executed inside Doubao's built-in shell that inspect `T3CODE_THREAD_ID` / `T3_ACP_MCP_CALL` remain subject to Doubao's upstream singleton `doubao.exe --type=service` daemon.
 
 ### Optional: Experimental UI Rename & Icon Patch
 If you want Orca's UI to display **Doubao** and a custom icon instead of `GitHub Copilot`:
@@ -138,9 +163,12 @@ npm run ui:revert
 
 ## Debugging
 
-Set these environment variables in Orca's agent settings for redacted JSONL traffic logs:
+Set these environment variables in your client's agent settings for redacted JSONL traffic logs or overrides:
 - `DOUBAO_ORCA_SHIM_DEBUG=1` (logs to `stderr`)
 - `DOUBAO_ORCA_SHIM_LOG=/path/to/shim.log` (appends to file)
+- `DOUBAO_BRIDGE_CLIENT=auto|orca|t3|generic` (client profile override; same as `--client=...`)
+- `DOUBAO_BRIDGE_INSTRUCTIONS_FILE=/path/to/rules.md` (optional standing instructions file; same as `--instructions-file`)
+- `DOUBAO_BRIDGE_DISABLE_HTTP_MCP=1` (disable HTTP-to-stdio MCP bridging)
 - `DOUBAO_CLI_ENTRY=/path/to/@bytedance/doubao-cli/scripts/run.cjs` (manual CLI entry override)
 
 ---

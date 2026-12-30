@@ -9,15 +9,20 @@
  *
  * Environment variables:
  *   DOUBAO_CLI_ENTRY               Optional absolute path to @bytedance/doubao-cli/scripts/run.cjs
+ *   DOUBAO_BRIDGE_CLIENT           Optional client profile: "auto" (default), "orca", "t3", or "generic"
+ *   DOUBAO_BRIDGE_INSTRUCTIONS_FILE Optional path to a standing workspace instructions file
+ *   DOUBAO_BRIDGE_DISABLE_HTTP_MCP Set to "1" to disable Named Pipe / Unix Socket HTTP-to-stdio MCP bridging
  *   DOUBAO_ORCA_SHIM_DEBUG         Set to "1" or "true" to emit redacted JSON-RPC debug logs to stderr
  *   DOUBAO_ORCA_SHIM_LOG           Optional file path to append redacted JSON-RPC debug logs
  *   DOUBAO_ORCA_DISABLE_MCP_BRIDGE Set to "1" to disable the per-session Orca CLI stdio MCP broker
- *   DOUBAO_ORCA_ENABLE_MCP_BRIDGE  Set to "1" to force-enable the broker even outside an Orca session
+ *   DOUBAO_ORCA_ENABLE_MCP_BRIDGE  Set to "1" to force-enable the Orca CLI broker even outside an Orca session
  */
 
 const { spawn } = require("child_process");
 const crypto = require("crypto");
 const fs = require("fs");
+const http = require("http");
+const https = require("https");
 const net = require("net");
 const os = require("os");
 const path = require("path");
@@ -158,27 +163,158 @@ function spawnDoubao(args, options = {}) {
   });
 }
 
-function readCopilotInstructions() {
-  const dirs = process.env.COPILOT_CUSTOM_INSTRUCTIONS_DIRS;
-  if (!dirs) return null;
+function stripYamlFrontmatter(text) {
+  let out = String(text || "").trim();
+  if (out.startsWith("---")) {
+    const endIdx = out.indexOf("\n---", 3);
+    if (endIdx !== -1) {
+      out = out.slice(endIdx + 4).trim();
+    }
+  }
+  return out;
+}
+
+function readInstructionsFiles(filePaths) {
+  if (!Array.isArray(filePaths) || filePaths.length === 0) return null;
   const parts = [];
-  for (const rawDir of dirs.split(",").map((s) => s.trim()).filter(Boolean)) {
-    const file = path.join(rawDir, ".github", "instructions", "orca.instructions.md");
+  for (const rawPath of filePaths) {
+    if (typeof rawPath !== "string" || !rawPath.trim()) continue;
+    const resolved = path.resolve(rawPath.trim());
     try {
-      if (!fs.existsSync(file)) continue;
-      let text = fs.readFileSync(file, "utf8").trim();
-      if (text.startsWith("---")) {
-        const endIdx = text.indexOf("\n---", 3);
-        if (endIdx !== -1) {
-          text = text.slice(endIdx + 4).trim();
-        }
-      }
+      if (!fs.existsSync(resolved)) continue;
+      const text = stripYamlFrontmatter(fs.readFileSync(resolved, "utf8"));
       if (text) parts.push(text);
     } catch {
-      // Ignore unreadable temporary instruction files
+      // Ignore unreadable instruction files
     }
   }
   return parts.length > 0 ? parts.join("\n\n") : null;
+}
+
+function readCopilotInstructions(env = process.env) {
+  const dirs = env.COPILOT_CUSTOM_INSTRUCTIONS_DIRS;
+  if (!dirs) return null;
+  const files = dirs
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .map((rawDir) => path.join(rawDir, ".github", "instructions", "orca.instructions.md"));
+  return readInstructionsFiles(files);
+}
+
+function readStandingInstructions(clientMode, instructionFiles = [], env = process.env) {
+  const parts = [];
+  if (clientMode === "orca") {
+    const orcaInstr = readCopilotInstructions(env);
+    if (orcaInstr) parts.push(orcaInstr);
+  }
+  const explicitPaths = Array.isArray(instructionFiles) ? instructionFiles.slice() : [];
+  if (typeof env.DOUBAO_BRIDGE_INSTRUCTIONS_FILE === "string" && env.DOUBAO_BRIDGE_INSTRUCTIONS_FILE.trim()) {
+    explicitPaths.push(env.DOUBAO_BRIDGE_INSTRUCTIONS_FILE.trim());
+  }
+  const extraInstr = readInstructionsFiles(explicitPaths);
+  if (extraInstr) parts.push(extraInstr);
+  return parts.length > 0 ? parts.join("\n\n") : null;
+}
+
+const VALID_CLIENT_MODES = new Set(["auto", "orca", "t3", "generic"]);
+
+function normalizeClientMode(raw) {
+  if (typeof raw !== "string") return null;
+  const lower = raw.trim().toLowerCase();
+  if (lower === "t3code" || lower === "t3-code" || lower === "t3_code") return "t3";
+  return VALID_CLIENT_MODES.has(lower) ? lower : null;
+}
+
+function parseProxyFlags(rawArgs = [], env = process.env) {
+  let explicitClient = normalizeClientMode(env.DOUBAO_BRIDGE_CLIENT);
+  const instructionFiles = [];
+  const remainingArgs = [];
+
+  for (let i = 0; i < rawArgs.length; i++) {
+    const a = rawArgs[i];
+    if (a === "--client") {
+      if (i + 1 < rawArgs.length) {
+        const parsed = normalizeClientMode(rawArgs[++i]);
+        if (parsed) explicitClient = parsed;
+      }
+      continue;
+    }
+    if (a.startsWith("--client=")) {
+      const parsed = normalizeClientMode(a.slice("--client=".length));
+      if (parsed) explicitClient = parsed;
+      continue;
+    }
+    if (a === "--instructions-file") {
+      if (i + 1 < rawArgs.length) instructionFiles.push(rawArgs[++i]);
+      continue;
+    }
+    if (a.startsWith("--instructions-file=")) {
+      instructionFiles.push(a.slice("--instructions-file=".length));
+      continue;
+    }
+    remainingArgs.push(a);
+  }
+
+  return {
+    explicitClient: explicitClient || "auto",
+    instructionFiles,
+    remainingArgs,
+  };
+}
+
+function detectClientModeFromEnv(env = process.env) {
+  if (
+    (env.ORCA_AGENT_SESSION_TOOL_TOKEN && env.ORCA_AGENT_SESSION_TOOL_TOKEN.trim()) ||
+    (env.ORCA_AGENT_SESSION_ID && env.ORCA_AGENT_SESSION_ID.trim()) ||
+    (env.ORCA_CLI_COMMAND && env.ORCA_CLI_COMMAND.trim()) ||
+    (env.COPILOT_CUSTOM_INSTRUCTIONS_DIRS && env.COPILOT_CUSTOM_INSTRUCTIONS_DIRS.trim())
+  ) {
+    return "orca";
+  }
+  if (
+    (env.T3CODE_THREAD_ID && env.T3CODE_THREAD_ID.trim()) ||
+    (env.T3_ACP_MCP_ENDPOINT && env.T3_ACP_MCP_ENDPOINT.trim()) ||
+    (env.T3_ACP_MCP_AUTHORIZATION && env.T3_ACP_MCP_AUTHORIZATION.trim())
+  ) {
+    return "t3";
+  }
+  return "auto";
+}
+
+function detectClientModeFromInitParams(params) {
+  const name = String(params?.clientInfo?.name || params?.info?.name || "").trim();
+  if (/orca/i.test(name)) return "orca";
+  if (/t3[\s_-]?code|t3code/i.test(name)) return "t3";
+  return "generic";
+}
+
+function normalizeInitializeParams(params) {
+  const out = params && typeof params === "object" ? { ...params } : {};
+  // Doubao CLI 2.42.1 implements ACP v1; normalize preview/higher versions explicitly to v1
+  if (typeof out.protocolVersion !== "number" || out.protocolVersion > 1 || out.protocolVersion < 1) {
+    out.protocolVersion = 1;
+  }
+  const existingName =
+    typeof out.clientInfo?.name === "string" && out.clientInfo.name.trim()
+      ? out.clientInfo.name.trim()
+      : typeof out.info?.name === "string" && out.info.name.trim()
+        ? out.info.name.trim()
+        : "";
+  if (!out.clientInfo || !existingName) {
+    out.clientInfo = {
+      ...(out.clientInfo && typeof out.clientInfo === "object" ? out.clientInfo : {}),
+      name: existingName || "acp-client",
+      version:
+        (typeof out.clientInfo?.version === "string" && out.clientInfo.version) ||
+        (typeof out.info?.version === "string" && out.info.version) ||
+        "0.0.0",
+    };
+  }
+  if (!out.clientCapabilities && out.capabilities && typeof out.capabilities === "object") {
+    out.clientCapabilities = out.capabilities;
+  }
+  return out;
 }
 
 function buildOrcaConfigOptions(session, rawConfigOptions) {
@@ -259,9 +395,10 @@ function sanitizeToolUpdate(update) {
 }
 
 function translateAcpArgs(rawArgs) {
+  const { remainingArgs } = parseProxyFlags(rawArgs, {});
   const doubaoArgs = ["--acp"];
-  for (let i = 0; i < rawArgs.length; i++) {
-    const a = rawArgs[i];
+  for (let i = 0; i < remainingArgs.length; i++) {
+    const a = remainingArgs[i];
     if (a === "--acp") continue;
     if (a === "--add-dir") {
       i++;
@@ -285,12 +422,12 @@ function translateAcpArgs(rawArgs) {
       a === "--permission-mode"
     ) {
       doubaoArgs.push(a);
-      if (i + 1 < rawArgs.length) doubaoArgs.push(rawArgs[++i]);
+      if (i + 1 < remainingArgs.length) doubaoArgs.push(remainingArgs[++i]);
       continue;
     }
     if (a === "--reasoning-effort") {
       doubaoArgs.push("--effort");
-      if (i + 1 < rawArgs.length) doubaoArgs.push(rawArgs[++i]);
+      if (i + 1 < remainingArgs.length) doubaoArgs.push(remainingArgs[++i]);
       continue;
     }
     if (a.startsWith("--reasoning-effort=")) {
@@ -411,12 +548,256 @@ function verifyCapabilityToken(expected, received) {
   return crypto.timingSafeEqual(a, b);
 }
 
+function shouldEnableHttpMcpBridge(env = process.env) {
+  if (
+    env.DOUBAO_BRIDGE_DISABLE_HTTP_MCP === "1" ||
+    env.DOUBAO_BRIDGE_DISABLE_HTTP_MCP === "true"
+  ) {
+    return false;
+  }
+  return true;
+}
+
+const T3_TOOL_EXPOSURE_HEADER = "t3-tool-exposure";
+
+function envArrayToMap(envList) {
+  const map = new Map();
+  if (!Array.isArray(envList)) return map;
+  for (const entry of envList) {
+    if (entry && typeof entry.name === "string" && typeof entry.value === "string") {
+      map.set(entry.name, entry.value);
+    }
+  }
+  return map;
+}
+
+function normalizeHttpHeaders(rawHeaders) {
+  const headers = {};
+  if (Array.isArray(rawHeaders)) {
+    for (const h of rawHeaders) {
+      if (h && typeof h.name === "string" && typeof h.value === "string" && h.name.trim()) {
+        headers[h.name.trim()] = h.value;
+      }
+    }
+  } else if (rawHeaders && typeof rawHeaders === "object") {
+    for (const [k, v] of Object.entries(rawHeaders)) {
+      if (typeof v === "string" && k.trim()) {
+        headers[k.trim()] = v;
+      }
+    }
+  }
+  return headers;
+}
+
+function extractBridgeableHttpMcpSpec(server) {
+  if (!server || typeof server !== "object") return null;
+
+  // Case 1: Raw ACP HTTP MCP server ({ type: "http", name, url, headers })
+  if (
+    (server.type === "http" || (typeof server.url === "string" && !server.command)) &&
+    typeof server.url === "string" &&
+    /^https?:\/\//i.test(server.url.trim())
+  ) {
+    return {
+      name: typeof server.name === "string" && server.name.trim() ? server.name.trim() : "http_mcp",
+      url: server.url.trim(),
+      headers: normalizeHttpHeaders(server.headers),
+      source: "acp_http",
+    };
+  }
+
+  // Case 2: T3 Code acp-mcp-bridge stdio entry carrying T3_ACP_MCP_ENDPOINT in env
+  // Re-routed through our per-shim Named Pipe / Unix Socket broker so:
+  // (a) Doubao's doubao_mcp_helper.exe Windows loopback TCP block cannot break T3 MCP calls;
+  // (b) T3_ACP_MCP_AUTHORIZATION never enters Doubao's shared MCP helper subprocess env.
+  const envMap = envArrayToMap(server.env);
+  const t3Endpoint = (envMap.get("T3_ACP_MCP_ENDPOINT") || "").trim();
+  if (t3Endpoint && /^https?:\/\//i.test(t3Endpoint)) {
+    const headers = {};
+    const auth = envMap.get("T3_ACP_MCP_AUTHORIZATION");
+    if (auth) headers.authorization = auth;
+    const exposure = envMap.get("T3_ACP_MCP_TOOL_EXPOSURE");
+    if (exposure) headers[T3_TOOL_EXPOSURE_HEADER] = exposure;
+    return {
+      name: typeof server.name === "string" && server.name.trim() ? server.name.trim() : "t3-code",
+      url: t3Endpoint,
+      headers,
+      source: "t3_stdio_bridge",
+    };
+  }
+
+  return null;
+}
+
+function buildMcpRoutingHeaders(envelope) {
+  if (!envelope || typeof envelope !== "object" || typeof envelope.method !== "string") {
+    return {};
+  }
+  const method = envelope.method;
+  const params = envelope.params;
+  const target =
+    params && typeof params === "object"
+      ? params[method === "resources/read" ? "uri" : "name"]
+      : undefined;
+  const named = method === "tools/call" || method === "prompts/get" || method === "resources/read";
+  if (named && typeof target === "string") {
+    const asciiSafe =
+      /^[\x20-\x7e]*$/.test(target) &&
+      target.trim() === target &&
+      !(target.startsWith("=?base64?") && target.endsWith("?="));
+    const encoded = asciiSafe
+      ? target
+      : `=?base64?${Buffer.from(target, "utf8").toString("base64")}?=`;
+    return { "mcp-method": method, "mcp-name": encoded };
+  }
+  return { "mcp-method": method };
+}
+
+function extractMcpProtocolVersionClaim(envelope) {
+  const meta = envelope?.params?._meta;
+  const claimed =
+    meta && typeof meta === "object" ? meta["io.modelcontextprotocol/protocolVersion"] : undefined;
+  return typeof claimed === "string" && claimed.length > 0 ? claimed : null;
+}
+
+function extractMcpProtocolVersionResult(payload) {
+  const pv = payload?.result?.protocolVersion;
+  return typeof pv === "string" && pv.length > 0 ? pv : null;
+}
+
+function parseSsePayloads(sseText) {
+  const payloads = [];
+  const blocks = String(sseText || "").split(/\r?\n\r?\n/);
+  for (const block of blocks) {
+    if (!block.trim()) continue;
+    const dataLines = [];
+    for (const line of block.split(/\r?\n/)) {
+      if (line.startsWith("data:")) {
+        dataLines.push(line.slice(5).replace(/^ /, ""));
+      }
+    }
+    if (dataLines.length === 0) continue;
+    const raw = dataLines.join("\n").trim();
+    if (!raw || raw === "[DONE]") continue;
+    try {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) payloads.push(...parsed);
+      else payloads.push(parsed);
+    } catch {
+      // Ignore non-JSON SSE keepalives
+    }
+  }
+  return payloads;
+}
+
+function sendHttpRequest(urlString, { method, headers, body, timeoutMs = 60000 }) {
+  return new Promise((resolve, reject) => {
+    let parsedUrl;
+    try {
+      parsedUrl = new URL(urlString);
+    } catch (err) {
+      reject(new Error(`Invalid HTTP MCP URL: ${err.message}`));
+      return;
+    }
+    const transport = parsedUrl.protocol === "https:" ? https : http;
+    const reqHeaders = { ...headers };
+    if (body !== undefined && body !== null) {
+      reqHeaders["content-length"] = Buffer.byteLength(body, "utf8");
+    }
+
+    const req = transport.request(
+      {
+        protocol: parsedUrl.protocol,
+        hostname: parsedUrl.hostname,
+        port: parsedUrl.port || (parsedUrl.protocol === "https:" ? 443 : 80),
+        path: `${parsedUrl.pathname}${parsedUrl.search}`,
+        method,
+        headers: reqHeaders,
+        timeout: timeoutMs,
+      },
+      (res) => {
+        const chunks = [];
+        let total = 0;
+        const MAX_BODY = 8 * 1024 * 1024;
+        res.on("data", (chunk) => {
+          total += chunk.length;
+          if (total <= MAX_BODY) chunks.push(chunk);
+        });
+        res.on("end", () => {
+          resolve({
+            statusCode: res.statusCode || 0,
+            headers: res.headers || {},
+            body: Buffer.concat(chunks).toString("utf8"),
+          });
+        });
+      }
+    );
+
+    req.on("timeout", () => {
+      req.destroy(new Error(`HTTP MCP request timed out after ${timeoutMs}ms`));
+    });
+    req.on("error", reject);
+    if (body !== undefined && body !== null) {
+      req.write(body, "utf8");
+    }
+    req.end();
+  });
+}
+
+function rewriteSessionMcpServers(rawServers, { clientMode, broker, env = process.env, enableOrcaCli = false, enableHttpMcp = true }) {
+  const input = Array.isArray(rawServers) ? rawServers : [];
+  const out = [];
+  let hasT3Target = false;
+
+  for (const server of input) {
+    if (!server || typeof server !== "object") continue;
+    if (enableHttpMcp && broker) {
+      const httpSpec = extractBridgeableHttpMcpSpec(server);
+      if (httpSpec) {
+        if (httpSpec.source === "t3_stdio_bridge" || httpSpec.name === "t3-code") {
+          hasT3Target = true;
+        }
+        const registered = broker.registerHttpMcpTarget(httpSpec.url, httpSpec.headers);
+        out.push(registered.buildMcpServerEntry(httpSpec.name));
+        continue;
+      }
+    }
+    out.push(server);
+  }
+
+  // Fallback for T3 Code or manual tests when T3_ACP_MCP_ENDPOINT is provided in process.env
+  // without an explicit mcpServers entry in session/new.
+  if (clientMode === "t3" && enableHttpMcp && broker && !hasT3Target) {
+    const envEndpoint = (env.T3_ACP_MCP_ENDPOINT || "").trim();
+    if (envEndpoint && /^https?:\/\//i.test(envEndpoint)) {
+      const headers = {};
+      if (env.T3_ACP_MCP_AUTHORIZATION) headers.authorization = env.T3_ACP_MCP_AUTHORIZATION;
+      if (env.T3_ACP_MCP_TOOL_EXPOSURE) headers[T3_TOOL_EXPOSURE_HEADER] = env.T3_ACP_MCP_TOOL_EXPOSURE;
+      const registered = broker.registerHttpMcpTarget(envEndpoint, headers);
+      out.push(registered.buildMcpServerEntry("t3-code"));
+    }
+  }
+
+  // Inject Orca CLI stdio bridge ONLY in Orca mode when enabled
+  if (clientMode === "orca" && enableOrcaCli && broker) {
+    return injectOrcaMcpServer(out, broker.buildMcpServerEntry());
+  }
+
+  return out;
+}
+
 function startOrcaCliBroker(options = {}) {
   const env = options.env || process.env;
   const getDefaultCwd = options.getDefaultCwd || (() => process.cwd());
   const bridgePath = options.bridgePath || path.join(__dirname, "orca-mcp-bridge.cjs");
+  const httpBridgePath = options.httpBridgePath || path.join(__dirname, "http-mcp-bridge.cjs");
   const orcaExecutable = options.orcaExecutable || resolveOrcaCliExecutable(env);
   const executeCommand = options.executeCommand || null;
+  const isOrcaCliAllowed =
+    typeof options.isOrcaCliAllowed === "function"
+      ? options.isOrcaCliAllowed
+      : () => options.enableOrcaCli !== false;
+  const httpRequester = options.httpRequest || sendHttpRequest;
 
   const capabilityToken = crypto.randomBytes(32).toString("hex");
   const suffix = `${process.pid}-${crypto.randomBytes(8).toString("hex")}`;
@@ -425,11 +806,35 @@ function startOrcaCliBroker(options = {}) {
       ? `\\\\.\\pipe\\orca-doubao-broker-${suffix}`
       : path.join(os.tmpdir(), `orca-doubao-broker-${suffix}.sock`);
 
-  const MAX_REQUEST_BYTES = 512 * 1024;
+  const MAX_REQUEST_BYTES = 2 * 1024 * 1024;
   const MAX_OUTPUT_BYTES = 1024 * 1024;
   const activeSockets = new Set();
   const activeChildren = new Set();
+  const httpTargets = new Map();
+  const httpSessions = new Set();
+  let nextHttpTargetId = 1;
   let closed = false;
+
+  function registerHttpMcpTarget(url, headers = {}) {
+    const normalizedHeaders = normalizeHttpHeaders(headers);
+    const targetId = `http-${nextHttpTargetId++}`;
+    httpTargets.set(targetId, { url, headers: normalizedHeaders });
+    return {
+      targetId,
+      buildMcpServerEntry(name = "http_mcp") {
+        return {
+          name,
+          command: process.execPath,
+          args: [httpBridgePath],
+          env: [
+            { name: "DOUBAO_BRIDGE_ENDPOINT", value: endpoint },
+            { name: "DOUBAO_BRIDGE_TOKEN", value: capabilityToken },
+            { name: "DOUBAO_BRIDGE_TARGET", value: targetId },
+          ],
+        };
+      },
+    };
+  }
 
   function runOrca(args, cwd, timeoutMs) {
     if (executeCommand) {
@@ -523,78 +928,304 @@ function startOrcaCliBroker(options = {}) {
     });
   }
 
+  function attachHttpMcpSocket(sock, target) {
+    const state = {
+      sessionId: null,
+      protocolVersion: null,
+      generation: 0,
+      terminated: false,
+    };
+    httpSessions.add(state);
+
+    const writePipe = (frame) => {
+      if (closed || sock.destroyed) return;
+      try {
+        sock.write(JSON.stringify(frame) + "\n");
+      } catch {}
+    };
+
+    const buildHeaders = (extra = {}) => {
+      const merged = {
+        accept: "application/json, text/event-stream",
+        ...target.headers,
+        ...extra,
+      };
+      if (state.sessionId) merged["mcp-session-id"] = state.sessionId;
+      if (state.protocolVersion && !merged["mcp-protocol-version"]) {
+        merged["mcp-protocol-version"] = state.protocolVersion;
+      }
+      return merged;
+    };
+
+    const terminateUpstream = () => {
+      if (state.terminated) return;
+      state.terminated = true;
+      httpSessions.delete(state);
+      if (!state.sessionId) return;
+      const sid = state.sessionId;
+      state.sessionId = null;
+      httpRequester(target.url, {
+        method: "DELETE",
+        headers: {
+          accept: "application/json, text/event-stream",
+          ...target.headers,
+          "mcp-session-id": sid,
+          ...(state.protocolVersion ? { "mcp-protocol-version": state.protocolVersion } : {}),
+        },
+        timeoutMs: 5000,
+      }).catch(() => {});
+    };
+
+    state.terminate = terminateUpstream;
+
+    const postEnvelope = async (line, envelope) => {
+      if (envelope?.method === "initialize" || envelope?.method === "server/discover") {
+        state.generation += 1;
+        state.sessionId = null;
+        state.protocolVersion = null;
+      }
+      const reqGeneration = state.generation;
+      const reqProtocolVersion = extractMcpProtocolVersionClaim(envelope) || state.protocolVersion;
+      const headers = buildHeaders({
+        "content-type": "application/json",
+        ...(reqProtocolVersion ? { "mcp-protocol-version": reqProtocolVersion } : {}),
+        ...buildMcpRoutingHeaders(envelope),
+      });
+
+      let res;
+      try {
+        res = await httpRequester(target.url, {
+          method: "POST",
+          headers,
+          body: line,
+        });
+      } catch (err) {
+        if (envelope && envelope.id !== undefined) {
+          writePipe({
+            kind: "mcp_out",
+            message: {
+              jsonrpc: "2.0",
+              id: envelope.id,
+              error: { code: -32603, message: `HTTP MCP transport error: ${err.message || err}` },
+            },
+          });
+        }
+        return;
+      }
+
+      const respSid = res.headers?.["mcp-session-id"];
+      if (reqGeneration === state.generation && typeof respSid === "string" && respSid) {
+        state.sessionId = respSid;
+      }
+
+      if (res.statusCode >= 400) {
+        if (envelope && envelope.id !== undefined) {
+          // Older MCP HTTP servers that do not support MCP 2026-07-28 `server/discover`
+          // may answer HTTP 400/404/405/501 before `initialize`; return JSON-RPC -32601
+          // so Doubao's rmcp client falls back cleanly to standard `initialize`.
+          const isUnsupportedDiscover =
+            envelope.method === "server/discover" &&
+            (res.statusCode === 400 ||
+              res.statusCode === 404 ||
+              res.statusCode === 405 ||
+              res.statusCode === 501);
+          writePipe({
+            kind: "mcp_out",
+            message: {
+              jsonrpc: "2.0",
+              id: envelope.id,
+              error: isUnsupportedDiscover
+                ? { code: -32601, message: "Method not found: server/discover" }
+                : {
+                    code: -32603,
+                    message: `Upstream MCP endpoint responded with HTTP ${res.statusCode}.`,
+                  },
+            },
+          });
+        }
+        return;
+      }
+
+      if (res.statusCode === 202 || res.statusCode === 204 || !res.body || !res.body.trim()) {
+        return;
+      }
+
+      const contentType = String(res.headers?.["content-type"] || "").toLowerCase();
+      let payloads = [];
+      if (contentType.includes("text/event-stream")) {
+        payloads = parseSsePayloads(res.body);
+      } else {
+        try {
+          const parsed = JSON.parse(res.body);
+          payloads = Array.isArray(parsed) ? parsed : [parsed];
+        } catch {
+          if (envelope && envelope.id !== undefined) {
+            writePipe({
+              kind: "mcp_out",
+              message: {
+                jsonrpc: "2.0",
+                id: envelope.id,
+                error: { code: -32603, message: "Invalid JSON returned by upstream MCP endpoint." },
+              },
+            });
+          }
+          return;
+        }
+      }
+
+      for (const payload of payloads) {
+        if (!payload || typeof payload !== "object") continue;
+        // Handle server-initiated JSON-RPC requests (e.g. ping) without leaking to stdio client
+        if (payload.id !== undefined && typeof payload.method === "string") {
+          const reply =
+            payload.method === "ping"
+              ? { jsonrpc: "2.0", id: payload.id, result: {} }
+              : {
+                  jsonrpc: "2.0",
+                  id: payload.id,
+                  error: { code: -32601, message: "Method not found" },
+                };
+          await postEnvelope(JSON.stringify(reply), reply);
+          continue;
+        }
+        if (reqGeneration === state.generation) {
+          const pv = extractMcpProtocolVersionResult(payload);
+          if (pv) state.protocolVersion = pv;
+        }
+        writePipe({ kind: "mcp_out", message: payload });
+      }
+    };
+
+    sock.on("close", terminateUpstream);
+    sock.on("error", terminateUpstream);
+
+    return {
+      handleFrame(frame) {
+        if (closed || state.terminated) return;
+        if (frame?.kind !== "http_mcp_send" || typeof frame.line !== "string") return;
+        let envelope = null;
+        try {
+          envelope = JSON.parse(frame.line);
+        } catch {
+          return;
+        }
+        postEnvelope(frame.line, envelope).catch(() => {});
+      },
+    };
+  }
+
   const server = net.createServer((sock) => {
     activeSockets.add(sock);
     sock.on("close", () => activeSockets.delete(sock));
     sock.on("error", () => activeSockets.delete(sock));
 
     let buf = "";
-    let handled = false;
+    let mode = "init"; // "init" | "done" | "http_mcp"
+    let httpHandler = null;
 
-    const reply = (payload) => {
+    const replyAndClose = (payload) => {
+      mode = "done";
       try {
         sock.end(JSON.stringify(payload) + "\n");
       } catch {}
     };
 
     sock.on("data", (chunk) => {
-      if (handled) return;
+      if (mode === "done") return;
       buf += chunk.toString("utf8");
       if (Buffer.byteLength(buf, "utf8") > MAX_REQUEST_BYTES) {
-        handled = true;
-        reply({ ok: false, error: "request too large" });
-        return;
-      }
-      const nl = buf.indexOf("\n");
-      if (nl === -1) return;
-      handled = true;
-
-      if (closed) {
-        reply({ ok: false, error: "broker_closed" });
+        replyAndClose({ ok: false, error: "request too large" });
         return;
       }
 
-      let req;
-      try {
-        req = JSON.parse(buf.slice(0, nl));
-      } catch {
-        reply({ ok: false, error: "invalid_json" });
+      let nl;
+      while ((nl = buf.indexOf("\n")) !== -1) {
+        const line = buf.slice(0, nl);
+        buf = buf.slice(nl + 1);
+        if (!line.trim()) continue;
+
+        if (closed) {
+          replyAndClose({ ok: false, error: "broker_closed" });
+          return;
+        }
+
+        let req;
+        try {
+          req = JSON.parse(line);
+        } catch {
+          if (mode === "init") replyAndClose({ ok: false, error: "invalid_json" });
+          return;
+        }
+
+        if (mode === "http_mcp") {
+          httpHandler.handleFrame(req);
+          continue;
+        }
+
+        // First frame on any connection must carry a valid capability token
+        if (!verifyCapabilityToken(capabilityToken, req?.token)) {
+          debugLog("broker-reject", { reason: "unauthorized" });
+          replyAndClose({ ok: false, error: "unauthorized" });
+          return;
+        }
+
+        // Mode A: Persistent HTTP-to-stdio MCP relay
+        if (req.kind === "http_mcp_attach") {
+          const target = typeof req.targetId === "string" ? httpTargets.get(req.targetId) : null;
+          if (!target) {
+            replyAndClose({ kind: "error", error: "unknown_target" });
+            return;
+          }
+          mode = "http_mcp";
+          httpHandler = attachHttpMcpSocket(sock, target);
+          debugLog("broker-http-mcp-attach", { targetId: req.targetId, url: target.url });
+          continue;
+        }
+
+        // Mode B: One-shot Orca CLI execution (restricted to Orca mode)
+        mode = "done";
+        if (!isOrcaCliAllowed()) {
+          debugLog("broker-reject", { reason: "orca_cli_disabled" });
+          replyAndClose({ ok: false, error: "orca_cli_disabled" });
+          return;
+        }
+
+        const norm = normalizeOrcaCliArgs(req.args);
+        if (!norm.ok) {
+          replyAndClose({ ok: false, error: norm.error });
+          return;
+        }
+
+        const requestedCwd = typeof req.cwd === "string" ? req.cwd.trim() : "";
+        const fallbackCwd = getDefaultCwd() || process.cwd();
+        const cwd =
+          requestedCwd && fs.existsSync(requestedCwd)
+            ? requestedCwd
+            : fs.existsSync(fallbackCwd)
+              ? fallbackCwd
+              : process.cwd();
+        const timeoutMs = Math.min(Math.max(Number(req.timeoutMs) || 60000, 1000), 120000);
+
+        debugLog("broker-exec", { args: norm.args, cwd, timeoutMs });
+        runOrca(norm.args, cwd, timeoutMs).then((res) => {
+          debugLog("broker-result", { ok: res.ok, exitCode: res.exitCode, timedOut: res.timedOut });
+          replyAndClose(res);
+        });
         return;
       }
-
-      if (!verifyCapabilityToken(capabilityToken, req?.token)) {
-        debugLog("broker-reject", { reason: "unauthorized" });
-        reply({ ok: false, error: "unauthorized" });
-        return;
-      }
-
-      const norm = normalizeOrcaCliArgs(req.args);
-      if (!norm.ok) {
-        reply({ ok: false, error: norm.error });
-        return;
-      }
-
-      const requestedCwd = typeof req.cwd === "string" ? req.cwd.trim() : "";
-      const fallbackCwd = getDefaultCwd() || process.cwd();
-      const cwd =
-        requestedCwd && fs.existsSync(requestedCwd)
-          ? requestedCwd
-          : fs.existsSync(fallbackCwd)
-            ? fallbackCwd
-            : process.cwd();
-      const timeoutMs = Math.min(Math.max(Number(req.timeoutMs) || 60000, 1000), 120000);
-
-      debugLog("broker-exec", { args: norm.args, cwd, timeoutMs });
-      runOrca(norm.args, cwd, timeoutMs).then((res) => {
-        debugLog("broker-result", { ok: res.ok, exitCode: res.exitCode, timedOut: res.timedOut });
-        reply(res);
-      });
     });
   });
 
   function close() {
     if (closed) return Promise.resolve();
     closed = true;
+    for (const s of Array.from(httpSessions)) {
+      try {
+        s.terminate();
+      } catch {}
+    }
+    httpSessions.clear();
+    httpTargets.clear();
     for (const child of activeChildren) {
       try {
         child.kill();
@@ -632,7 +1263,9 @@ function startOrcaCliBroker(options = {}) {
         endpoint,
         token: capabilityToken,
         bridgePath,
+        httpBridgePath,
         orcaExecutable,
+        registerHttpMcpTarget,
         close,
         buildMcpServerEntry() {
           return {
@@ -651,8 +1284,12 @@ function startOrcaCliBroker(options = {}) {
 }
 
 function runAcpProxy(rawArgs) {
-  const doubaoArgs = translateAcpArgs(rawArgs);
-  debugLog("spawn-acp", { rawArgs, doubaoArgs });
+  const { explicitClient, instructionFiles, remainingArgs } = parseProxyFlags(rawArgs, process.env);
+  let clientMode = explicitClient !== "auto" ? explicitClient : detectClientModeFromEnv(process.env);
+  let negotiatedProtocolVersion = 1;
+
+  const doubaoArgs = translateAcpArgs(remainingArgs);
+  debugLog("spawn-acp", { rawArgs, clientMode, instructionFiles, doubaoArgs });
 
   const child = spawnDoubao(doubaoArgs, {
     stdio: ["pipe", "pipe", "inherit"],
@@ -666,18 +1303,41 @@ function runAcpProxy(rawArgs) {
   let brokerReady = true;
   const queuedLines = [];
 
-  const bridgePath = path.join(__dirname, "orca-mcp-bridge.cjs");
-  if (shouldEnableOrcaCliBridge(process.env) && fs.existsSync(bridgePath)) {
+  const orcaBridgePath = path.join(__dirname, "orca-mcp-bridge.cjs");
+  const httpBridgePath = path.join(__dirname, "http-mcp-bridge.cjs");
+  const orcaCliEnabled = shouldEnableOrcaCliBridge(process.env) && fs.existsSync(orcaBridgePath);
+  const httpMcpEnabled = shouldEnableHttpMcpBridge(process.env) && fs.existsSync(httpBridgePath);
+
+  function getEffectiveClientMode() {
+    return clientMode === "auto" ? "generic" : clientMode;
+  }
+
+  function isOrcaDialectActive() {
+    return getEffectiveClientMode() === "orca" && negotiatedProtocolVersion === 1;
+  }
+
+  function isOrcaCliBridgeActive() {
+    return getEffectiveClientMode() === "orca" && orcaCliEnabled && Boolean(broker);
+  }
+
+  if (orcaCliEnabled || httpMcpEnabled) {
     brokerReady = false;
     startOrcaCliBroker({
       env: process.env,
       getDefaultCwd: () => defaultCwd,
-      bridgePath,
+      bridgePath: orcaBridgePath,
+      httpBridgePath,
+      isOrcaCliAllowed: () => getEffectiveClientMode() === "orca" && orcaCliEnabled,
     })
       .then((started) => {
         broker = started;
         brokerReady = true;
-        debugLog("broker-started", { endpoint: started.endpoint, orcaExecutable: started.orcaExecutable });
+        debugLog("broker-started", {
+          endpoint: started.endpoint,
+          orcaCliEnabled,
+          httpMcpEnabled,
+          orcaExecutable: started.orcaExecutable,
+        });
         drainQueuedLines();
       })
       .catch((err) => {
@@ -699,7 +1359,7 @@ function runAcpProxy(rawArgs) {
     while (queuedLines.length > 0) {
       const line = queuedLines.shift();
       try {
-        handleOrcaMessage(JSON.parse(line));
+        handleClientMessage(JSON.parse(line));
       } catch {
         // Ignore malformed lines
       }
@@ -723,8 +1383,8 @@ function runAcpProxy(rawArgs) {
     return s;
   }
 
-  function writeToOrca(obj) {
-    debugLog("shim->orca", obj);
+  function writeToClient(obj) {
+    debugLog("shim->client", obj);
     try {
       process.stdout.write(JSON.stringify(obj) + "\n");
     } catch {
@@ -741,9 +1401,9 @@ function runAcpProxy(rawArgs) {
     }
   }
 
-  function handleOrcaMessage(msg) {
+  function handleClientMessage(msg) {
     if (!msg || typeof msg !== "object") return;
-    debugLog("orca->shim", msg);
+    debugLog("client->shim", msg);
 
     if (msg.method === undefined) {
       writeToDoubao(msg);
@@ -753,6 +1413,19 @@ function runAcpProxy(rawArgs) {
     const method = msg.method;
     const params = msg.params || {};
     const idKey = msg.id !== undefined ? String(msg.id) : null;
+
+    if (method === "initialize") {
+      if (clientMode === "auto") {
+        clientMode = detectClientModeFromInitParams(params);
+        debugLog("client-mode-detected", { clientMode });
+      }
+      const normalizedParams = normalizeInitializeParams(params);
+      if (idKey !== null) {
+        pending.set(idKey, { kind: "initialize", origId: msg.id });
+      }
+      writeToDoubao({ ...msg, params: normalizedParams });
+      return;
+    }
 
     if (method === "session/new" || method === "session/load") {
       if (typeof params.cwd === "string" && params.cwd.trim()) {
@@ -767,14 +1440,20 @@ function runAcpProxy(rawArgs) {
         });
       }
       if (broker) {
-        const augmented = {
+        const nextServers = rewriteSessionMcpServers(params.mcpServers, {
+          clientMode: getEffectiveClientMode(),
+          broker,
+          env: process.env,
+          enableOrcaCli: orcaCliEnabled,
+          enableHttpMcp: httpMcpEnabled,
+        });
+        writeToDoubao({
           ...msg,
           params: {
             ...params,
-            mcpServers: injectOrcaMcpServer(params.mcpServers, broker.buildMcpServerEntry()),
+            mcpServers: nextServers,
           },
-        };
-        writeToDoubao(augmented);
+        });
         return;
       }
       writeToDoubao(msg);
@@ -787,10 +1466,10 @@ function runAcpProxy(rawArgs) {
       const configId = params.configId;
       const value = params.value;
 
-      if (configId === "allow_all") {
+      if (isOrcaDialectActive() && configId === "allow_all") {
         const doubaoPerm = ORCA_PERM_TO_DOUBAO_PERM[value];
         if (!doubaoPerm) {
-          writeToOrca({
+          writeToClient({
             jsonrpc: "2.0",
             id: msg.id,
             error: { code: -32602, message: `Unsupported permission mode: ${value}` },
@@ -803,7 +1482,7 @@ function runAcpProxy(rawArgs) {
         // Remember desired permission locally and restore it on exiting Plan mode.
         if (session.isPlan) {
           const configOptions = buildOrcaConfigOptions(session);
-          writeToOrca({ jsonrpc: "2.0", id: msg.id, result: { configOptions } });
+          writeToClient({ jsonrpc: "2.0", id: msg.id, result: { configOptions } });
           return;
         }
 
@@ -828,7 +1507,7 @@ function runAcpProxy(rawArgs) {
         return;
       }
 
-      if (configId === "mode") {
+      if (isOrcaDialectActive() && configId === "mode") {
         const wantPlan = value === MODE_PLAN || value === "plan";
         const doubaoMode = wantPlan
           ? "plan"
@@ -854,7 +1533,7 @@ function runAcpProxy(rawArgs) {
         return;
       }
 
-      if (idKey !== null) {
+      if (isOrcaDialectActive() && idKey !== null) {
         pending.set(idKey, { kind: "set_config_passthrough", origId: msg.id, sessionId: sid });
       }
       writeToDoubao(msg);
@@ -862,19 +1541,23 @@ function runAcpProxy(rawArgs) {
     }
 
     if (method === "session/set_mode") {
-      const sid = params.sessionId;
-      const session = getSession(sid);
-      const wantPlan = params.modeId === MODE_PLAN || params.modeId === "plan";
-      const doubaoMode = wantPlan
-        ? "plan"
-        : ORCA_PERM_TO_DOUBAO_MODE[session.permOrca] || "default";
-      if (idKey !== null) {
-        pending.set(idKey, { kind: "set_mode_direct", origId: msg.id, sessionId: sid, wantPlan });
+      if (isOrcaDialectActive()) {
+        const sid = params.sessionId;
+        const session = getSession(sid);
+        const wantPlan = params.modeId === MODE_PLAN || params.modeId === "plan";
+        const doubaoMode = wantPlan
+          ? "plan"
+          : ORCA_PERM_TO_DOUBAO_MODE[session.permOrca] || "default";
+        if (idKey !== null) {
+          pending.set(idKey, { kind: "set_mode_direct", origId: msg.id, sessionId: sid, wantPlan });
+        }
+        writeToDoubao({
+          ...msg,
+          params: { ...params, modeId: doubaoMode },
+        });
+        return;
       }
-      writeToDoubao({
-        ...msg,
-        params: { ...params, modeId: doubaoMode },
-      });
+      writeToDoubao(msg);
       return;
     }
 
@@ -902,16 +1585,21 @@ function runAcpProxy(rawArgs) {
       if (Array.isArray(params.prompt)) {
         const prefixes = [];
         const suffixes = [];
+        const orcaCliActive = isOrcaCliBridgeActive();
         if (!session.instructionsInjected) {
           session.instructionsInjected = true;
-          const standingInstructions = readCopilotInstructions();
+          const standingInstructions = readStandingInstructions(
+            getEffectiveClientMode(),
+            instructionFiles,
+            process.env
+          );
           if (standingInstructions) {
             prefixes.push(`[Workspace instructions]\n${standingInstructions}\n`);
           }
-          if (broker) {
+          if (orcaCliActive) {
             suffixes.push(`\n${ORCA_CLI_TOOL_RULE}`);
           }
-        } else if (broker && promptNeedsOrcaCliNote(params.prompt)) {
+        } else if (orcaCliActive && promptNeedsOrcaCliNote(params.prompt)) {
           suffixes.push(`\n${ORCA_CLI_MAIL_NOTE.trimEnd()}`);
         }
 
@@ -950,7 +1638,40 @@ function runAcpProxy(rawArgs) {
         pending.delete(idKey);
 
         if (msg.error) {
-          writeToOrca(msg);
+          writeToClient(msg);
+          return;
+        }
+
+        if (req.kind === "initialize") {
+          const result = msg.result || {};
+          if (typeof result.protocolVersion === "number") {
+            negotiatedProtocolVersion = result.protocolVersion;
+          }
+          if (getEffectiveClientMode() !== "orca" && httpMcpEnabled && broker) {
+            const agentCaps =
+              result.agentCapabilities && typeof result.agentCapabilities === "object"
+                ? result.agentCapabilities
+                : {};
+            const mcpCaps =
+              agentCaps.mcpCapabilities && typeof agentCaps.mcpCapabilities === "object"
+                ? agentCaps.mcpCapabilities
+                : {};
+            writeToClient({
+              ...msg,
+              result: {
+                ...result,
+                agentCapabilities: {
+                  ...agentCaps,
+                  mcpCapabilities: {
+                    ...mcpCaps,
+                    http: true,
+                  },
+                },
+              },
+            });
+            return;
+          }
+          writeToClient(msg);
           return;
         }
 
@@ -959,6 +1680,11 @@ function runAcpProxy(rawArgs) {
           const sid = result.sessionId || req.sessionId;
           const session = getSession(sid);
           session.instructionsInjected = !req.isNew;
+
+          if (!isOrcaDialectActive()) {
+            writeToClient(msg);
+            return;
+          }
 
           if (result.modes?.currentModeId === "plan") {
             session.isPlan = true;
@@ -975,7 +1701,7 @@ function runAcpProxy(rawArgs) {
             modes: buildOrcaModes(session),
             configOptions: buildOrcaConfigOptions(session, result.configOptions),
           };
-          writeToOrca({ ...msg, result: rewritten });
+          writeToClient({ ...msg, result: rewritten });
           return;
         }
 
@@ -988,7 +1714,7 @@ function runAcpProxy(rawArgs) {
           if (req.kind === "set_perm") {
             session.permOrca = req.wantedOrcaPerm;
           }
-          writeToOrca({
+          writeToClient({
             ...msg,
             result: {
               ...result,
@@ -1002,7 +1728,7 @@ function runAcpProxy(rawArgs) {
           const session = getSession(req.sessionId);
           session.isPlan = req.wantPlan;
           const configOptions = buildOrcaConfigOptions(session);
-          writeToOrca({
+          writeToClient({
             jsonrpc: "2.0",
             id: req.origId,
             result: { configOptions },
@@ -1013,7 +1739,7 @@ function runAcpProxy(rawArgs) {
         if (req.kind === "set_mode_direct") {
           const session = getSession(req.sessionId);
           session.isPlan = req.wantPlan;
-          writeToOrca({ ...msg, result: msg.result || {} });
+          writeToClient({ ...msg, result: msg.result || {} });
           return;
         }
 
@@ -1022,12 +1748,12 @@ function runAcpProxy(rawArgs) {
           if (Array.isArray(msg.result?.configOptions)) {
             session.lastRawConfigOptions = msg.result.configOptions;
           }
-          writeToOrca({ jsonrpc: "2.0", id: req.origId, result: {} });
+          writeToClient({ jsonrpc: "2.0", id: req.origId, result: {} });
           return;
         }
       }
 
-      writeToOrca(msg);
+      writeToClient(msg);
       return;
     }
 
@@ -1036,7 +1762,7 @@ function runAcpProxy(rawArgs) {
       const session = getSession(sid);
       const update = msg.params.update;
 
-      if (update.sessionUpdate === "current_mode_update") {
+      if (isOrcaDialectActive() && update.sessionUpdate === "current_mode_update") {
         if (update.currentModeId === "plan") {
           session.isPlan = true;
         } else {
@@ -1044,7 +1770,7 @@ function runAcpProxy(rawArgs) {
           const mapped = DOUBAO_MODE_TO_ORCA_PERM[update.currentModeId];
           if (mapped) session.permOrca = mapped;
         }
-        writeToOrca({
+        writeToClient({
           ...msg,
           params: {
             ...msg.params,
@@ -1057,9 +1783,13 @@ function runAcpProxy(rawArgs) {
         return;
       }
 
-      if (update.sessionUpdate === "config_option_update" && Array.isArray(update.configOptions)) {
+      if (
+        isOrcaDialectActive() &&
+        update.sessionUpdate === "config_option_update" &&
+        Array.isArray(update.configOptions)
+      ) {
         session.lastRawConfigOptions = update.configOptions;
-        writeToOrca({
+        writeToClient({
           ...msg,
           params: {
             ...msg.params,
@@ -1075,7 +1805,7 @@ function runAcpProxy(rawArgs) {
       if (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") {
         const sanitized = sanitizeToolUpdate(update);
         if (sanitized !== update) {
-          writeToOrca({
+          writeToClient({
             ...msg,
             params: { ...msg.params, update: sanitized },
           });
@@ -1084,7 +1814,7 @@ function runAcpProxy(rawArgs) {
       }
     }
 
-    writeToOrca(msg);
+    writeToClient(msg);
   }
 
   let inBuf = "";
@@ -1101,7 +1831,7 @@ function runAcpProxy(rawArgs) {
         continue;
       }
       try {
-        handleOrcaMessage(JSON.parse(line));
+        handleClientMessage(JSON.parse(line));
       } catch {
         // Ignore malformed lines
       }
@@ -1267,17 +1997,28 @@ if (require.main === module) {
   main();
 } else {
   module.exports = {
+    runAcpProxy,
     translateCliArgs,
     translateAcpArgs,
+    parseProxyFlags,
+    detectClientModeFromEnv,
+    detectClientModeFromInitParams,
+    normalizeInitializeParams,
+    readStandingInstructions,
     buildOrcaConfigOptions,
     buildOrcaModes,
     sanitizeToolUpdate,
     redactForLog,
     shouldEnableOrcaCliBridge,
+    shouldEnableHttpMcpBridge,
     resolveOrcaCliExecutable,
     normalizeOrcaCliArgs,
     promptNeedsOrcaCliNote,
     injectOrcaMcpServer,
+    extractBridgeableHttpMcpSpec,
+    rewriteSessionMcpServers,
+    parseSsePayloads,
+    buildMcpRoutingHeaders,
     verifyCapabilityToken,
     startOrcaCliBroker,
     MODE_AGENT,
