@@ -2,7 +2,7 @@
 "use strict";
 
 /**
- * orca-mcp-bridge — Per-session stdio MCP server for orca-doubao-bridge
+ * orca-mcp-bridge — Per-session stdio MCP server for doubao-acp-bridge
  *
  * Spawned by Doubao CLI's MCP helper via ACP `session/new` / `session/load`
  * `mcpServers`. Receives ONLY an ephemeral broker IPC endpoint and random

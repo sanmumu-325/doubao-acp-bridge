@@ -1,11 +1,11 @@
 <p align="center">
-  <img src="./docs/avatar.jpg" width="112" height="112" alt="orca-doubao-bridge avatar" style="border-radius: 24px;" />
+  <img src="./docs/avatar.jpg" width="112" height="112" alt="doubao-acp-bridge avatar" style="border-radius: 24px;" />
 </p>
 
-<h1 align="center">orca-doubao-bridge</h1>
+<h1 align="center">doubao-acp-bridge</h1>
 
 <p align="center">
-  <a href="https://github.com/sanmumu-325/orca-doubao-bridge/actions/workflows/ci.yml"><img src="https://github.com/sanmumu-325/orca-doubao-bridge/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+  <a href="https://github.com/sanmumu-325/doubao-acp-bridge/actions/workflows/ci.yml"><img src="https://github.com/sanmumu-325/doubao-acp-bridge/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT" /></a>
   <a href="https://nodejs.org/"><img src="https://img.shields.io/badge/Node.js-%3E%3D18-339933.svg" alt="Node.js >= 18" /></a>
   <a href="https://agentclientprotocol.com/"><img src="https://img.shields.io/badge/Protocol-ACP%20v1-6366f1.svg" alt="Protocol: ACP v1" /></a>
@@ -113,15 +113,15 @@ bin/doubao-acp-bridge.js  /  bin/doubao-orca-shim(.cmd)
 
 1. 克隆仓库到固定路径并验证：
    ```bash
-   git clone https://github.com/sanmumu-325/orca-doubao-bridge.git
-   cd orca-doubao-bridge
+   git clone https://github.com/sanmumu-325/doubao-acp-bridge.git
+   cd doubao-acp-bridge
    npm test
    npm run test:live
    ```
 2. 打开 Orca **Settings → Agents**，在未安装列表中找到 **GitHub Copilot CLI** 并展开。
 3. 在 **Command** 输入框中填入本仓库启动入口的绝对路径：
-   - **Windows**：`<你的路径>\orca-doubao-bridge\bin\doubao-orca-shim.cmd`
-   - **macOS / Linux**：`<你的路径>/orca-doubao-bridge/bin/doubao-orca-shim`（请先执行 `chmod +x bin/doubao-orca-shim`）
+   - **Windows**：`<你的路径>\doubao-acp-bridge\bin\doubao-orca-shim.cmd`
+   - **macOS / Linux**：`<你的路径>/doubao-acp-bridge/bin/doubao-orca-shim`（请先执行 `chmod +x bin/doubao-orca-shim`）
 4. 保存后点击 **Re-detect**（重新检测），即可在聊天和 Bot 中选到全部 20+ 模型、推理强度和 Plan 模式。
 
 ### 方案 B：Orca `v1.4.328+` 原生 Custom ACP（免改包、不占 Copilot 槽位）
@@ -131,10 +131,10 @@ bin/doubao-acp-bridge.js  /  bin/doubao-orca-shim(.cmd)
 - **命令**：`node`（或绝对路径如 `C:\Program Files\nodejs\node.exe`）
 - **参数**（⚠️ **Windows 请务必使用正斜杠 `/`**，因为 Orca 参数框会把未加引号的反斜杠 `\` 当转义符吃掉）：
   ```text
-  C:/path/to/orca-doubao-bridge/bin/doubao-acp-bridge.js --client=orca-custom
+  C:/path/to/doubao-acp-bridge/bin/doubao-acp-bridge.js --client=orca-custom
   ```
 - **高级选项 → 图标 URL**（可选）：
-  `https://raw.githubusercontent.com/sanmumu-325/orca-doubao-bridge/main/docs/avatar.jpg`
+  `https://raw.githubusercontent.com/sanmumu-325/doubao-acp-bridge/main/docs/avatar.jpg`
 - **高级选项 → 登录命令**（可选）：`doubao login`
 - **高级选项 → 由智能体执行的 ACP 权限模式 ID**（开启三档权限，避免 `-32602`）：
   - 请求批准：`ask_always`
@@ -166,7 +166,7 @@ npm run config:clear
 - **Command**：`node`（或 Node.js 绝对路径，如 `C:\Program Files\nodejs\node.exe`）
 - **Arguments（逐行填写）**：
   ```text
-  C:\path\to\orca-doubao-bridge\bin\doubao-acp-bridge.js
+  C:\path\to\doubao-acp-bridge\bin\doubao-acp-bridge.js
   --client=t3
   ```
   *(不传 `--client=t3` 也会通过 `T3CODE_THREAD_ID` / `T3_ACP_MCP_ENDPOINT` 或 `initialize.clientInfo.name` 自动识别为 `t3` 模式；其他 ACP 客户端可传 `--client=generic`，还可通过 `--instructions-file <路径>` 附加常驻指令文件。)*
@@ -184,7 +184,7 @@ npm run config:clear
         "source": "local",
         "commandPath": "node",
         "commandArgs": [
-          "C:\\path\\to\\orca-doubao-bridge\\bin\\doubao-acp-bridge.js",
+          "C:\\path\\to\\doubao-acp-bridge\\bin\\doubao-acp-bridge.js",
           "--client=t3"
         ]
       }
@@ -268,7 +268,7 @@ npm run ui:status
 ## 目录结构
 
 ```text
-orca-doubao-bridge/
+doubao-acp-bridge/
 ├── bin/
 │   ├── doubao-acp-bridge.js      # 客户端无关的纯 Node.js ACP v1 入口（推荐 T3 Code / 通用客户端）
 │   ├── doubao-orca-shim          # macOS / Linux 启动入口（兼容 Orca CLI + ACP）

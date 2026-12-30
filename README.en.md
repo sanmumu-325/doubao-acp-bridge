@@ -1,11 +1,11 @@
 <p align="center">
-  <img src="./docs/avatar.jpg" width="112" height="112" alt="orca-doubao-bridge avatar" style="border-radius: 24px;" />
+  <img src="./docs/avatar.jpg" width="112" height="112" alt="doubao-acp-bridge avatar" style="border-radius: 24px;" />
 </p>
 
-<h1 align="center">orca-doubao-bridge</h1>
+<h1 align="center">doubao-acp-bridge</h1>
 
 <p align="center">
-  <a href="https://github.com/sanmumu-325/orca-doubao-bridge/actions/workflows/ci.yml"><img src="https://github.com/sanmumu-325/orca-doubao-bridge/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+  <a href="https://github.com/sanmumu-325/doubao-acp-bridge/actions/workflows/ci.yml"><img src="https://github.com/sanmumu-325/doubao-acp-bridge/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT" /></a>
   <a href="https://nodejs.org/"><img src="https://img.shields.io/badge/Node.js-%3E%3D18-339933.svg" alt="Node.js >= 18" /></a>
   <a href="https://agentclientprotocol.com/"><img src="https://img.shields.io/badge/Protocol-ACP%20v1-6366f1.svg" alt="Protocol: ACP v1" /></a>
@@ -38,7 +38,7 @@ Even with **StablyAI Orca `v1.4.328+`** adding native Custom ACP (`#90052`), poi
 2. **Multi-Bot / multi-session `consumer_fenced` collisions**: Doubao CLI's built-in shell executes inside a single global per-user daemon (`doubao.exe --type=service`) that freezes the first session's `ORCA_AGENT_SESSION_TOOL_TOKEN`.
 3. **Broken HTTP MCP**: Doubao CLI only supports stdio MCP servers, and on Windows `doubao_mcp_helper.exe` blocks loopback TCP (`127.0.0.1`) from MCP subprocesses.
 
-`orca-doubao-bridge` is a zero-dependency Node.js ACP v1 adapter + per-shim IPC broker supporting three client modes:
+`doubao-acp-bridge` is a zero-dependency Node.js ACP v1 adapter + per-shim IPC broker supporting three client modes:
 - **`--client=orca-custom` (Recommended for Orca `v1.4.328+` Custom ACP)**: Native name & custom icon (survives updates), 3-tier permissions (`ask_always` / `ask_risky` / `always_allow`), per-session `orca_cli` MCP isolation, and HTTP-to-stdio MCP bridging.
 - **`--client=orca` (Orca `<= 1.4.327` or legacy `copilot` slot)**: Full Plan mode toggle + zero workspace `AGENTS.md` writes via `agentCmdOverrides.copilot`.
 - **`--client=t3` / `--client=generic`**: For T3 Code, Zed, and generic ACP clients — explicit ACP v1 negotiation + Named Pipe / Unix Socket HTTP-to-stdio MCP broker.
@@ -122,9 +122,9 @@ Open Orca **Settings → Agents → Add agent → Chat (ACP)**:
 - **Command**: `node` (or absolute path to `node.exe`)
 - **Args** (⚠️ **Use forward slashes `/` on Windows** — Orca's args parser treats unquoted backslashes `\` as escapes):
   ```text
-  C:/path/to/orca-doubao-bridge/bin/doubao-acp-bridge.js --client=orca-custom
+  C:/path/to/doubao-acp-bridge/bin/doubao-acp-bridge.js --client=orca-custom
   ```
-- **Advanced → Icon URL** *(optional)*: `https://raw.githubusercontent.com/sanmumu-325/orca-doubao-bridge/main/docs/avatar.jpg`
+- **Advanced → Icon URL** *(optional)*: `https://raw.githubusercontent.com/sanmumu-325/doubao-acp-bridge/main/docs/avatar.jpg`
 - **Advanced → Login command** *(optional)*: `doubao login`
 - **Advanced → Permission modes** (enables all 3 tiers natively without `-32602`):
   - Ask: `ask_always`
@@ -143,7 +143,7 @@ In T3 Code, open **Settings → Providers → Add provider → Set up manually �
 - **Command**: `node` (or absolute path to `node.exe`)
 - **Arguments** (one per line):
   ```text
-  C:\path\to\orca-doubao-bridge\bin\doubao-acp-bridge.js
+  C:\path\to\doubao-acp-bridge\bin\doubao-acp-bridge.js
   --client=t3
   ```
   *(`--client=t3` is also auto-detected from `T3CODE_THREAD_ID` / `T3_ACP_MCP_ENDPOINT` or `initialize.clientInfo.name`; use `--client=generic` for other ACP clients, and optionally `--instructions-file <path>` for standing instructions.)*

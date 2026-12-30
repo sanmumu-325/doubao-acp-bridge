@@ -2,10 +2,10 @@
 "use strict";
 
 /**
- * orca-doubao-bridge — Bidirectional ACP v1 proxy & CLI adapter
+ * doubao-acp-bridge — Bidirectional ACP v1 proxy, CLI adapter & MCP broker
  *
- * Bridges StablyAI Orca IDE's built-in `copilot` agent slot (`agentCmdOverrides.copilot`)
- * to ByteDance's Doubao CLI (`@bytedance/doubao-cli`, native ACP v1 JSON-RPC).
+ * Bridges ByteDance's Doubao CLI (`@bytedance/doubao-cli`, native ACP v1 JSON-RPC)
+ * to StablyAI Orca IDE (Custom ACP / `copilot` slot), T3 Code, and generic ACP clients.
  *
  * Environment variables:
  *   DOUBAO_CLI_ENTRY               Optional absolute path to @bytedance/doubao-cli/scripts/run.cjs
@@ -1970,7 +1970,7 @@ function runAcpProxy(rawArgs) {
 
   child.on("error", (err) => {
     cleanupBroker();
-    process.stderr.write(`[orca-doubao-bridge] failed to spawn doubao: ${err.message}\n`);
+    process.stderr.write(`[doubao-acp-bridge] failed to spawn doubao: ${err.message}\n`);
     process.exit(1);
   });
 
@@ -2107,7 +2107,7 @@ function main() {
   });
 
   child.on("error", (err) => {
-    process.stderr.write(`[orca-doubao-bridge] failed to spawn doubao: ${err.message}\n`);
+    process.stderr.write(`[doubao-acp-bridge] failed to spawn doubao: ${err.message}\n`);
     process.exit(1);
   });
 }
