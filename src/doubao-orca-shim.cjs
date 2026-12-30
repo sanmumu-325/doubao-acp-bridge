@@ -1238,13 +1238,13 @@ function startOrcaCliBroker(options = {}) {
       } catch {}
     }
     activeSockets.clear();
+    if (process.platform !== "win32") {
+      try {
+        fs.unlinkSync(endpoint);
+      } catch {}
+    }
     return new Promise((resolve) => {
       server.close(() => {
-        if (process.platform !== "win32") {
-          try {
-            fs.unlinkSync(endpoint);
-          } catch {}
-        }
         resolve();
       });
     });
@@ -1861,10 +1861,17 @@ function runAcpProxy(rawArgs) {
     }
   });
 
+  let shuttingDown = false;
+
   child.on("exit", (code, signal) => {
     cleanupBroker();
     if (signal) {
-      process.kill(process.pid, signal);
+      // Remove our own handler before re-raising so POSIX SIGTERM/SIGINT does not self-trap
+      process.removeAllListeners(signal);
+      try {
+        process.kill(process.pid, signal);
+      } catch {}
+      process.exit(signal === "SIGINT" ? 130 : signal === "SIGTERM" ? 143 : 1);
     } else {
       process.exit(code ?? 0);
     }
@@ -1880,8 +1887,22 @@ function runAcpProxy(rawArgs) {
     process.on(sig, () => {
       cleanupBroker();
       try {
+        process.stdin.pause();
+      } catch {}
+      if (shuttingDown) {
+        process.removeAllListeners(sig);
+        try {
+          process.kill(process.pid, sig);
+        } catch {}
+        process.exit(sig === "SIGINT" ? 130 : 143);
+      }
+      shuttingDown = true;
+      try {
         child.kill(sig);
       } catch {}
+      setTimeout(() => {
+        process.exit(sig === "SIGINT" ? 130 : 143);
+      }, 1500).unref();
     });
   }
 }
@@ -1983,8 +2004,15 @@ function main() {
   });
 
   child.on("exit", (code, signal) => {
-    if (signal) process.kill(process.pid, signal);
-    else process.exit(code ?? 0);
+    if (signal) {
+      process.removeAllListeners(signal);
+      try {
+        process.kill(process.pid, signal);
+      } catch {}
+      process.exit(signal === "SIGINT" ? 130 : signal === "SIGTERM" ? 143 : 1);
+    } else {
+      process.exit(code ?? 0);
+    }
   });
 
   child.on("error", (err) => {

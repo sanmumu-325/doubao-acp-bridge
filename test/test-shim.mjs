@@ -533,7 +533,11 @@ async function runHttpMcpBrokerTests() {
           url: `http://127.0.0.1:${srv.address().port}/mcp`,
           received,
           getDeletedSessions: () => deletedSessions,
-          close: () => new Promise((r) => srv.close(() => r())),
+          close: () =>
+            new Promise((r) => {
+              if (typeof srv.closeAllConnections === "function") srv.closeAllConnections();
+              srv.close(() => r());
+            }),
         });
       });
     });
@@ -883,9 +887,30 @@ rl.on("line", (line) => {
     assert.equal(sessRes._echoMcpServers.length, 1);
     assert.equal(sessRes._echoMcpServers[0].name, "t3-code");
     assert.doesNotMatch(JSON.stringify(sessRes._echoMcpServers), /e2e-secret|orca_session_cli/);
+
+    // Verify SIGTERM cleanly terminates the bridge (guards against POSIX self-signal handler traps)
+    const exitedCleanly = new Promise((resolve, reject) => {
+      const t = setTimeout(() => {
+        try {
+          child.kill("SIGKILL");
+        } catch {}
+        reject(new Error("Bridge process did not exit promptly after SIGTERM"));
+      }, 5000);
+      child.once("exit", () => {
+        clearTimeout(t);
+        resolve();
+      });
+    });
+    child.kill("SIGTERM");
+    await exitedCleanly;
+
     console.log("Standalone entry E2E test PASSED!");
   } finally {
-    child.kill();
+    if (child.exitCode === null && child.signalCode === null) {
+      try {
+        child.kill("SIGKILL");
+      } catch {}
+    }
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 }
