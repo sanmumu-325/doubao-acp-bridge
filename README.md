@@ -66,7 +66,8 @@ bin/doubao-acp-bridge.js  /  bin/doubao-orca-shim(.cmd)
 
 | 能力 | 状态 | 说明 |
 |---|---|---|
-| Orca `v1.4.328+` 原生 Custom ACP（`--client=orca-custom`） | ✅ 已实测（`v0.4.0`） | 无需借壳 `copilot`、无需改安装包；原生自定义名称/头像、三档权限（`ask_always / ask_risky / always_allow`）、多 Bot `orca_cli` 隔离与 HTTP MCP 转译 |
+| Orca `copilot` 槽位全功能接入（推荐） | ✅ 已实测 | 支持 Bot/启动器内提前选 **20+ 模型 + 推理强度滑块**、原生 **Plan 模式**、三档权限、零 `AGENTS.md` 写入、多 Bot `orca_cli` 隔离 |
+| Orca `v1.4.328+` 原生 Custom ACP（`--client=orca-custom`） | ⚠️ 已实测（受 Orca 限制） | 无需借壳/改包、原生名字与头像、三档权限不报 `-32602`、支持 `orca_cli` 隔离；**但 Orca `1.4.328` 的 Bot/启动器前端暂不支持为 Custom ACP 提前选模型与推理强度**（需进聊天后切）、暂无原生 Plan 按钮且会写 `AGENTS.md` |
 | 原生 Chat 流式对话（多轮） | ✅ 已实测 | 支持 `orca agent launch / send / read` 及桌面端原生聊天 |
 | 自动发现账号模型与推理强度 | ✅ 已实测 | 通过 ACP `session/new` 自动拉出全部可用模型与 `effort` 档位 |
 | 三档权限切换（Ask / Auto / Full Access） | ✅ 已实测 | 双向映射至豆包 `ask_always / ask_risky / always_allow` |
@@ -97,7 +98,18 @@ bin/doubao-acp-bridge.js  /  bin/doubao-orca-shim(.cmd)
 
 ## 快速开始
 
-### 方案 A（推荐）：Orca `v1.4.328+` 原生 Custom ACP（免改包、不占 Copilot 槽位）
+### 两种 Orca 接入方式怎么选？（`v1.4.328` 实机对比）
+
+| 对比项 | 方案 A：`copilot` 槽位（目前日常体验最佳） | 方案 B：Orca `v1.4.328+` 原生 Custom ACP |
+|---|---|---|
+| 新建 Bot / 启动器里提前选 20+ 模型与推理强度 | ✅ 完整支持（左侧标签 + 模型列表 + 滑块） | ❌ Orca `1.4.328` 前端仅显示单个按钮，暂不可提前挑模型（需进会话后再切） |
+| 原生 Plan 模式按钮 | ✅ 支持 | ❌ Orca `1.4.328` 暂未开放 |
+| 工作区零污染（不写 `AGENTS.md`） | ✅ 指令走临时目录 | ⚠️ 会在工作区写入 `<!-- orca:begin -->` 到 `AGENTS.md` |
+| 三档权限（Ask / Auto / Full Access） | ✅ 支持 | ✅ 经 `--client=orca-custom` 支持（裸连会报 `-32602`） |
+| 多 Bot / 多会话 `orca_cli` 并发隔离 | ✅ 支持 | ✅ 支持 |
+| 原生名称与图标、升级不掉 | ⚠️ 默认显示 Copilot，可选运行 `patch-orca-ui.mjs`（实测 `1.4.328` 可用） | ✅ 原生支持，升级永不覆盖 |
+
+### 方案 A（推荐，完整体验）：Orca `copilot` 槽位命令覆盖
 
 1. 克隆仓库到固定路径并验证：
    ```bash
@@ -106,30 +118,30 @@ bin/doubao-acp-bridge.js  /  bin/doubao-orca-shim(.cmd)
    npm test
    npm run test:live
    ```
-2. 打开 Orca **Settings → Agents → Add agent → Custom ACP**，按以下参数填写：
-   - **Name**：`豆包`（或 `Doubao`）
-   - **ID**：`doubao`
-   - **Command**：`node`（或绝对路径如 `C:\Program Files\nodejs\node.exe`）
-   - **Args**：`C:\path\to\orca-doubao-bridge\bin\doubao-acp-bridge.js --client=orca-custom`
-   - **Permission modes**（开启三档原生权限，不报 `-32602`）：
-     - Ask：`ask_always`
-     - Auto：`ask_risky`
-     - Full access：`always_allow`
-   - **Login command**（可选）：`doubao login`
-   - **Icon URL**（可选，Orca 支持 `https://` 或 ≤48KB SVG data URL）：
-     `https://raw.githubusercontent.com/sanmumu-325/orca-doubao-bridge/main/docs/avatar.jpg`
-3. 点击 **Test connection** 测试握手通过后保存即可，**以后 Orca 升级不会覆盖你的配置、名称和图标**。
-
-> 注：Orca `v1.4.328` 的 Custom ACP 目前尚未开放原生 Plan 切换按钮，且会在工作区写入带 `<!-- orca:begin -->` 标记的 `AGENTS.md`。如果你需要 **原生 Plan 模式按钮 + 零工作区文件写入**，或仍在使用 Orca `<= 1.4.327`，请使用下面的方案 B。
-
-### 方案 B：Orca `copilot` 槽位命令覆盖（支持原生 Plan 按钮 & 零工作区污染）
-
-1. 打开 Orca **Settings → Agents**。
-2. 在未安装列表中找到 **GitHub Copilot CLI** 并点击展开。
+2. 打开 Orca **Settings → Agents**，在未安装列表中找到 **GitHub Copilot CLI** 并展开。
 3. 在 **Command** 输入框中填入本仓库启动入口的绝对路径：
    - **Windows**：`<你的路径>\orca-doubao-bridge\bin\doubao-orca-shim.cmd`
    - **macOS / Linux**：`<你的路径>/orca-doubao-bridge/bin/doubao-orca-shim`（请先执行 `chmod +x bin/doubao-orca-shim`）
-4. 保存后点击 **Re-detect**（重新检测），即可在 Orca 智能体列表中启用。
+4. 保存后点击 **Re-detect**（重新检测），即可在聊天和 Bot 中选到全部 20+ 模型、推理强度和 Plan 模式。
+
+### 方案 B：Orca `v1.4.328+` 原生 Custom ACP（免改包、不占 Copilot 槽位）
+
+如果你本机正在使用原版 GitHub Copilot CLI，或不希望在更新后重跑 UI 补丁，打开 Orca **设置 → 智能体 → 添加自定义智能体 → 聊天界面 (ACP)**：
+- **名称**：`豆包`（或 `Doubao`） / **ID**：`doubao`
+- **命令**：`node`（或绝对路径如 `C:\Program Files\nodejs\node.exe`）
+- **参数**（⚠️ **Windows 请务必使用正斜杠 `/`**，因为 Orca 参数框会把未加引号的反斜杠 `\` 当转义符吃掉）：
+  ```text
+  C:/path/to/orca-doubao-bridge/bin/doubao-acp-bridge.js --client=orca-custom
+  ```
+- **高级选项 → 图标 URL**（可选）：
+  `https://raw.githubusercontent.com/sanmumu-325/orca-doubao-bridge/main/docs/avatar.jpg`
+- **高级选项 → 登录命令**（可选）：`doubao login`
+- **高级选项 → 由智能体执行的 ACP 权限模式 ID**（开启三档权限，避免 `-32602`）：
+  - 请求批准：`ask_always`
+  - 接受编辑：留空
+  - 替我批准：`ask_risky`
+  - 完全访问：`always_allow`
+- 点 **测试连接** 通过后点 **添加智能体** 即可。
 
 #### 用脚本自动写入 `copilot` 槽位配置（可选，需先关闭 Orca 桌面端）
 ```bash
@@ -147,7 +159,7 @@ npm run config:clear
 
 ## 在 T3 Code 及其他通用 ACP 客户端中使用（`v0.3.0`）
 
-针对直接拉起可执行文件 + 逐行字面参数、不经 shell 展开的客户端（如 [T3 Code](https://github.com/pingdotgg/t3code)、Zed 或未来的 Orca Custom ACP），本仓库提供客户端无关的纯 Node 入口 **`bin/doubao-acp-bridge.js`**（无需 `.cmd` 包装、无需占用 Orca 的 `copilot` 槽位）：
+针对直接拉起可执行文件 + 逐行字面参数、不经 shell 展开的客户端（如 [T3 Code](https://github.com/pingdotgg/t3code)、Zed 或 Orca Custom ACP），本仓库提供客户端无关的纯 Node 入口 **`bin/doubao-acp-bridge.js`**（无需 `.cmd` 包装、无需占用 Orca 的 `copilot` 槽位）：
 
 ### 1. 在 T3 Code UI 中配置
 打开 **Settings → Providers → Add provider → Set up manually → Run a local command**：

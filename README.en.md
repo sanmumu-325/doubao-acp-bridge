@@ -64,7 +64,8 @@ Verified end-to-end on Windows 11 + Orca `1.4.326`–`1.4.328` + `@bytedance/dou
 
 | Capability | Status | Notes |
 |---|---|---|
-| Orca `v1.4.328+` Native Custom ACP (`--client=orca-custom`) | ✅ Verified (`v0.4.0`) | No `copilot` slot hijack or UI patch needed; native name/icon, 3-tier permissions (`ask_always / ask_risky / always_allow`), `orca_cli` multi-Bot isolation, and HTTP MCP bridging |
+| Orca `copilot` slot integration (Recommended today) | ✅ Verified | Full Bot/launcher 20+ model list & effort slider, native Plan mode, 3-tier permissions, zero `AGENTS.md` writes, and `orca_cli` multi-Bot isolation |
+| Orca `v1.4.328+` Native Custom ACP (`--client=orca-custom`) | ⚠️ Verified (Orca UI limits) | Zero slot hijack / zero UI patching, native name & avatar, 3-tier permissions without `-32602`, `orca_cli` isolation; **however Orca `1.4.328`'s Bot/launch picker does not yet show a model/effort list for Custom ACP agents** (must switch inside chat), lacks a Plan toggle, and writes `AGENTS.md` |
 | Native Chat streaming (multi-turn) | ✅ Verified | Works in Orca Desktop Chat UI and `orca agent launch / send / read` |
 | Automatic model & effort discovery | ✅ Verified | Discovers all models and reasoning effort levels via ACP `session/new` |
 | Permissions (Ask / Auto / Full Access) | ✅ Verified | 1:1 bidirectional mapping to `ask_always / ask_risky / always_allow` |
@@ -92,39 +93,50 @@ Verified end-to-end on Windows 11 + Orca `1.4.326`–`1.4.328` + `@bytedance/dou
   ```
 - Orca IDE installed (and you are not actively using GitHub Copilot CLI in Orca)
 
-### Option A (Recommended): Orca `v1.4.328+` Native Custom ACP
+### Choosing an Orca Setup (`v1.4.328` Comparison)
+
+| Feature | Option A: `copilot` slot (Best UX today) | Option B: Orca `v1.4.328+` Custom ACP |
+|---|---|---|
+| Pick from 20+ models & reasoning effort in Bot / launch picker | ✅ Full rail tab + model list + slider | ❌ Orca `1.4.328` renders only a single bottom row (no pre-launch model picker) |
+| Native Plan mode toggle | ✅ Supported | ❌ Not yet exposed in `1.4.328` |
+| Zero Git workspace writes | ✅ Temp-dir instructions | ⚠️ Writes `<!-- orca:begin -->` to `AGENTS.md` |
+| 3-tier permissions (Ask / Auto / Full Access) | ✅ Supported | ✅ Supported via `--client=orca-custom` (raw `doubao --acp` fails `-32602`) |
+| Multi-Bot `orca_cli` isolation | ✅ Supported | ✅ Supported |
+| Native name/icon surviving updates | ⚠️ Optional `patch-orca-ui.mjs` (verified on `1.4.328`) | ✅ Native, survives all updates |
+
+### Option A (Recommended Today): `copilot` Slot Command Override
 1. Clone this repository to a stable local folder (avoid spaces in path) and verify:
    ```bash
    npm test
    npm run test:live
    ```
-2. Open Orca **Settings → Agents → Add agent → Custom ACP**:
-   - **Name**: `Doubao` (or `豆包`)
-   - **ID**: `doubao`
-   - **Command**: `node` (or absolute path to `node.exe`)
-   - **Args**: `C:\path\to\orca-doubao-bridge\bin\doubao-acp-bridge.js --client=orca-custom`
-   - **Permission modes** (enables all 3 tiers natively without `-32602`):
-     - Ask: `ask_always`
-     - Auto: `ask_risky`
-     - Full access: `always_allow`
-   - **Login command** *(optional)*: `doubao login`
-   - **Icon URL** *(optional)*: `https://raw.githubusercontent.com/sanmumu-325/orca-doubao-bridge/main/docs/avatar.jpg`
-3. Click **Test connection** and save — survives all future Orca auto-updates with zero UI patching.
-
-> Note: Orca `v1.4.328` Custom ACP does not yet expose a native Plan mode button and writes `<!-- orca:begin -->` instructions into workspace `AGENTS.md`. If you want native Plan mode + zero workspace writes (or are on Orca `<= 1.4.327`), use Option B below.
-
-### Option B: Legacy `copilot` Slot Command Override (Native Plan Mode + Zero Workspace Writes)
-1. Open Orca **Settings → Agents** → expand **GitHub Copilot CLI**.
-2. Set **Command** to the absolute path of the bridge launcher:
+2. Open Orca **Settings → Agents** → expand **GitHub Copilot CLI**.
+3. Set **Command** to the absolute path of the bridge launcher:
    - **Windows**: `<repo>\bin\doubao-orca-shim.cmd`
    - **macOS / Linux**: `<repo>/bin/doubao-orca-shim` (run `chmod +x bin/doubao-orca-shim` first)
-3. Save and click **Re-detect**.
+4. Save and click **Re-detect**.
+
+### Option B: Orca `v1.4.328+` Native Custom ACP (No Slot Hijack / No UI Patch)
+Open Orca **Settings → Agents → Add agent → Chat (ACP)**:
+- **Name**: `Doubao` (or `豆包`) / **ID**: `doubao`
+- **Command**: `node` (or absolute path to `node.exe`)
+- **Args** (⚠️ **Use forward slashes `/` on Windows** — Orca's args parser treats unquoted backslashes `\` as escapes):
+  ```text
+  C:/path/to/orca-doubao-bridge/bin/doubao-acp-bridge.js --client=orca-custom
+  ```
+- **Advanced → Icon URL** *(optional)*: `https://raw.githubusercontent.com/sanmumu-325/orca-doubao-bridge/main/docs/avatar.jpg`
+- **Advanced → Login command** *(optional)*: `doubao login`
+- **Advanced → Permission modes** (enables all 3 tiers natively without `-32602`):
+  - Ask: `ask_always`
+  - Auto: `ask_risky`
+  - Full access: `always_allow`
+- Click **Test connection** and save.
 
 ---
 
 ## Using with T3 Code & Generic ACP Clients (`v0.3.0`)
 
-For ACP clients that invoke an executable + literal argument array directly without shell expansion (such as [T3 Code](https://github.com/pingdotgg/t3code), Zed, or Orca's upcoming Custom ACP), use the standalone Node entry **`bin/doubao-acp-bridge.js`** (no `.cmd` wrapper and no need to occupy Orca's `copilot` slot):
+For ACP clients that invoke an executable + literal argument array directly without shell expansion (such as [T3 Code](https://github.com/pingdotgg/t3code), Zed, or Orca Custom ACP), use the standalone Node entry **`bin/doubao-acp-bridge.js`** (no `.cmd` wrapper and no need to occupy Orca's `copilot` slot):
 
 ### T3 Code Setup
 In T3 Code, open **Settings → Providers → Add provider → Set up manually → Run a local command**:
