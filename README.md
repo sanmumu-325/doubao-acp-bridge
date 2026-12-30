@@ -17,7 +17,7 @@
 
 将字节跳动 **豆包 CLI（`@bytedance/doubao-cli`）** 以 **原生 Chat（ACP v1）+ 终端 CLI** 方式接入 **StablyAI Orca IDE**、**T3 Code** 及任意 **通用 ACP 客户端** 的零依赖双向协议代理。
 
-> 解决在 Orca 中使用豆包 CLI 时遇到的 `Unknown TUI agent "doubao"`、无法进入原生 Chat / Bot 界面、无法拉取模型与推理强度（`effort`）、权限模式与 Plan 模式不兼容以及多会话 `orca` CLI 身份串台等问题。（注：Orca 上游正在 `#90052` 中推进自定义 ACP/CLI 智能体，在正式版发布前或需要协议转译时可直接用本桥接层。）
+> 解决在 Orca（原生 Custom ACP `v1.4.328+` 及旧版 `copilot` 槽位）、T3 Code 等客户端中接入豆包 CLI 时遇到的 `_permissions` 缺少 `category` 导致 `-32602` 报错、多会话 `orca` CLI 身份串台（`consumer_fenced`）、以及 Windows 下 `doubao_mcp_helper.exe` 拦截本地 HTTP MCP 的问题。
 
 > **模型与成本亮点**：接入后可在 Orca 中直接调用豆包 CLI 账号下的 **20+ 款模型**（豆包 2.2 / Kimi K3.1 / Qwen 4 Max / GLM 5.4 / DeepSeek 等）。目前 **`DeepSeek V4.1 Flash`（`1214`）有限时 `0.01x` 超低倍率**，配合豆包订阅的 **「小额免费」** 活动与赠送额度，日常代码辅助、Bot 巡检与多轮协作的单次消耗极低，大量小额调用直接显示免费*（具体倍率与活动有效期以豆包官方页面为准）*。
 
@@ -35,22 +35,25 @@
 
 ## 为什么需要这个桥接层？
 
-目前 Orca IDE 的内置智能体清单为硬编码列表，尚未原生支持豆包 CLI，也暂不支持在 UI 中自由注册自定义 ACP 智能体。  
-而新版 `@bytedance/doubao-cli`（已验证 `2.42.1`）已经原生提供标准 **ACP v1 JSON-RPC** 服务（`doubao --acp`），只是权限字段与模式协议和 Orca 的内置槽位略有差异。
+即便是 **Orca `v1.4.328+`** 已原生上线 Custom ACP（`#90052`），直接裸连 `doubao --acp` 依然会遇到三个硬坑：
+1. **三档权限报 `-32602`**：Orca Custom ACP 默认只匹配 `category: "mode"` 或回退 `configId: "mode"`，而 `@bytedance/doubao-cli@2.42.1` 返回的 `_permissions` 没有 `category` 字段，导致配置 `auto`（`ask_risky`）等三档权限直接报错。
+2. **多 Bot / 多会话并发 `orca` CLI 串台（`consumer_fenced`）**：豆包 CLI 的内置 Shell 全部托管给按 Windows 用户 SID 绑定的全局单例守护进程 `doubao.exe --type=service`，不透传单会话 `ORCA_AGENT_SESSION_TOOL_TOKEN`。
+3. **HTTP MCP 不可用**：豆包 CLI 仅支持 stdio MCP，且 Windows 下 `doubao_mcp_helper.exe` 会阻断子进程直连 `127.0.0.1` TCP。
 
-本项目通过 Orca 官方提供的 **Command override**（命令覆盖），复用一个未安装的内置 ACP 槽位（**`GitHub Copilot CLI` / `copilot`**），在 Orca 与 `doubao --acp` 之间插入一层零依赖的 Node.js JSON-RPC 双向代理：
+本桥接层提供零第三方依赖的 Node.js 协议适配与每进程独立 IPC Broker，同时覆盖三种客户端形态：
+- **`--client=orca-custom`（推荐，Orca `v1.4.328+` 原生 Custom ACP）**：零借壳、零改包、原生名字与头像、原生三档权限、多 Bot `orca_cli` 隔离、HTTP MCP 转译。
+- **`--client=orca`（兼容 Orca `<= 1.4.327` 或需要原生 Plan 按钮与零 `AGENTS.md` 写入）**：通过 `copilot` 槽位命令覆盖运行。
+- **`--client=t3` / `--client=generic`**：面向 T3 Code、Zed 等通用 ACP 客户端，提供 ACP v2→v1 协商与 Named Pipe / Unix Socket HTTP-to-stdio MCP 桥。
 
 ```text
-Orca IDE (copilot 槽位)
+Orca IDE (Custom ACP / copilot 槽位) · T3 Code · Generic ACP Client
    │  stdio JSON-RPC 2.0 (ACP v1)
    ▼
-bin/doubao-orca-shim(.cmd) ──► src/doubao-orca-shim.cjs
-   │  • allow_all (off/auto/on) ◄──► _permissions (ask_always/ask_risky/always_allow)
-   │  • mode (#agent/#plan)     ◄──► session/set_mode (default/auto/bypass_permissions/plan)
-   │  • model & effort 透传（支持全量模型与推理强度发现）
-   │  • 仅在 session/new 首轮按需注入临时指令，零 Git 工作区脏文件
-   │  • Per-Shim Named Pipe / Unix Socket Broker + stdio MCP Bridge（orca_cli）
-   │    ──► 解决多会话共享 doubao.exe --type=service 导致的 Orca 身份串台
+bin/doubao-acp-bridge.js  /  bin/doubao-orca-shim(.cmd)
+   └──► src/doubao-orca-shim.cjs
+         • orca-custom : 为 _permissions 补 category:"mode" + orca_cli 隔离 + HTTP MCP 桥
+         • orca        : allow_all/mode(#agent/#plan) 双向映射 + 零工作区污染 + orca_cli 隔离
+         • t3/generic  : ACP v1 显式协商 + Named Pipe/Unix Socket HTTP-to-stdio MCP 桥
    ▼
 @bytedance/doubao-cli (doubao --acp / doubao)
 ```
@@ -59,10 +62,11 @@ bin/doubao-orca-shim(.cmd) ──► src/doubao-orca-shim.cjs
 
 ## 功能支持现状
 
-在 Windows 11 + Orca `1.4.326` + `@bytedance/doubao-cli@2.42.1` 实机验收结果：
+在 Windows 11 + Orca `1.4.326`～`1.4.328` + `@bytedance/doubao-cli@2.42.1` 实机验收结果：
 
 | 能力 | 状态 | 说明 |
 |---|---|---|
+| Orca `v1.4.328+` 原生 Custom ACP（`--client=orca-custom`） | ✅ 已实测（`v0.4.0`） | 无需借壳 `copilot`、无需改安装包；原生自定义名称/头像、三档权限（`ask_always / ask_risky / always_allow`）、多 Bot `orca_cli` 隔离与 HTTP MCP 转译 |
 | 原生 Chat 流式对话（多轮） | ✅ 已实测 | 支持 `orca agent launch / send / read` 及桌面端原生聊天 |
 | 自动发现账号模型与推理强度 | ✅ 已实测 | 通过 ACP `session/new` 自动拉出全部可用模型与 `effort` 档位 |
 | 三档权限切换（Ask / Auto / Full Access） | ✅ 已实测 | 双向映射至豆包 `ask_always / ask_risky / always_allow` |
@@ -91,21 +95,43 @@ bin/doubao-orca-shim(.cmd) ──► src/doubao-orca-shim.cjs
 
 ---
 
-## 快速开始（推荐：零侵入配置）
+## 快速开始
 
-1. 克隆或下载本仓库到本地任意固定路径（建议路径不含空格），先跑一次测试确认环境正常：
+### 方案 A（推荐）：Orca `v1.4.328+` 原生 Custom ACP（免改包、不占 Copilot 槽位）
+
+1. 克隆仓库到固定路径并验证：
    ```bash
+   git clone https://github.com/sanmumu-325/orca-doubao-bridge.git
+   cd orca-doubao-bridge
    npm test
    npm run test:live
    ```
-2. 打开 Orca **Settings → Agents**。
-3. 在未安装列表中找到 **GitHub Copilot CLI** 并点击展开。
-4. 在 **Command** 输入框中填入本仓库启动入口的绝对路径：
+2. 打开 Orca **Settings → Agents → Add agent → Custom ACP**，按以下参数填写：
+   - **Name**：`豆包`（或 `Doubao`）
+   - **ID**：`doubao`
+   - **Command**：`node`（或绝对路径如 `C:\Program Files\nodejs\node.exe`）
+   - **Args**：`C:\path\to\orca-doubao-bridge\bin\doubao-acp-bridge.js --client=orca-custom`
+   - **Permission modes**（开启三档原生权限，不报 `-32602`）：
+     - Ask：`ask_always`
+     - Auto：`ask_risky`
+     - Full access：`always_allow`
+   - **Login command**（可选）：`doubao login`
+   - **Icon URL**（可选，Orca 支持 `https://` 或 ≤48KB SVG data URL）：
+     `https://raw.githubusercontent.com/sanmumu-325/orca-doubao-bridge/main/docs/avatar.jpg`
+3. 点击 **Test connection** 测试握手通过后保存即可，**以后 Orca 升级不会覆盖你的配置、名称和图标**。
+
+> 注：Orca `v1.4.328` 的 Custom ACP 目前尚未开放原生 Plan 切换按钮，且会在工作区写入带 `<!-- orca:begin -->` 标记的 `AGENTS.md`。如果你需要 **原生 Plan 模式按钮 + 零工作区文件写入**，或仍在使用 Orca `<= 1.4.327`，请使用下面的方案 B。
+
+### 方案 B：Orca `copilot` 槽位命令覆盖（支持原生 Plan 按钮 & 零工作区污染）
+
+1. 打开 Orca **Settings → Agents**。
+2. 在未安装列表中找到 **GitHub Copilot CLI** 并点击展开。
+3. 在 **Command** 输入框中填入本仓库启动入口的绝对路径：
    - **Windows**：`<你的路径>\orca-doubao-bridge\bin\doubao-orca-shim.cmd`
    - **macOS / Linux**：`<你的路径>/orca-doubao-bridge/bin/doubao-orca-shim`（请先执行 `chmod +x bin/doubao-orca-shim`）
-5. 保存后点击 **Re-detect**（重新检测），即可在 Orca 智能体列表中启用。
+4. 保存后点击 **Re-detect**（重新检测），即可在 Orca 智能体列表中启用。
 
-### 方式 B：用脚本自动写入 Orca 配置（可选，需先关闭 Orca 桌面端）
+#### 用脚本自动写入 `copilot` 槽位配置（可选，需先关闭 Orca 桌面端）
 ```bash
 # 查看当前配置
 npm run config:show
@@ -220,7 +246,7 @@ npm run ui:status
 
 - `DOUBAO_ORCA_SHIM_DEBUG=1`：输出到 `stderr`
 - `DOUBAO_ORCA_SHIM_LOG=/path/to/shim.log`：追加写入指定日志文件
-- `DOUBAO_BRIDGE_CLIENT=auto|orca|t3|generic`：强制指定客户端模式（等价于 `--client=...`）
+- `DOUBAO_BRIDGE_CLIENT=auto|orca|orca-custom|t3|generic`：强制指定客户端模式（等价于 `--client=...`）
 - `DOUBAO_BRIDGE_INSTRUCTIONS_FILE=/path/to/rules.md`：附加常驻指令文件（等价于 `--instructions-file`）
 - `DOUBAO_BRIDGE_DISABLE_HTTP_MCP=1`：关闭 HTTP-to-stdio MCP 桥
 - `DOUBAO_CLI_ENTRY=/path/to/@bytedance/doubao-cli/scripts/run.cjs`：手动指定豆包 CLI 入口路径（当自动探测找不到时使用）

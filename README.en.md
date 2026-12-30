@@ -33,23 +33,25 @@ Zero-dependency bidirectional **ACP v1 JSON-RPC** bridge and HTTP-to-stdio MCP b
 
 ## Why This Exists
 
-StablyAI Orca currently uses a hardcoded built-in agent roster and does not yet support native Doubao CLI (`Unknown TUI agent "doubao"`) or arbitrary user-defined ACP agents.
+Even with **StablyAI Orca `v1.4.328+`** adding native Custom ACP (`#90052`), pointing Orca directly at `doubao --acp` still hits three real-world blockers:
+1. **`-32602` on 3-tier permissions**: Orca Custom ACP resolves `permissionModes` by looking for `category: "mode"` (falling back to `configId: "mode"`), whereas `@bytedance/doubao-cli@2.42.1` advertises `_permissions` with **no `category` field**.
+2. **Multi-Bot / multi-session `consumer_fenced` collisions**: Doubao CLI's built-in shell executes inside a single global per-user daemon (`doubao.exe --type=service`) that freezes the first session's `ORCA_AGENT_SESSION_TOOL_TOKEN`.
+3. **Broken HTTP MCP**: Doubao CLI only supports stdio MCP servers, and on Windows `doubao_mcp_helper.exe` blocks loopback TCP (`127.0.0.1`) from MCP subprocesses.
 
-Recent versions of `@bytedance/doubao-cli` (verified on `2.42.1`) already ship a standard **ACP v1** stdio JSON-RPC server (`doubao --acp`), but its permission config option (`_permissions: ask_always | ask_risky | always_allow`) and `modes` (`plan`) differ slightly from Orca's built-in ACP dialects.
-
-`orca-doubao-bridge` uses Orca's official **Command override** (`agentCmdOverrides`) on an unused built-in ACP slot (`copilot` / GitHub Copilot CLI) and translates JSON-RPC messages cleanly in both directions:
+`orca-doubao-bridge` is a zero-dependency Node.js ACP v1 adapter + per-shim IPC broker supporting three client modes:
+- **`--client=orca-custom` (Recommended for Orca `v1.4.328+` Custom ACP)**: Native name & custom icon (survives updates), 3-tier permissions (`ask_always` / `ask_risky` / `always_allow`), per-session `orca_cli` MCP isolation, and HTTP-to-stdio MCP bridging.
+- **`--client=orca` (Orca `<= 1.4.327` or legacy `copilot` slot)**: Full Plan mode toggle + zero workspace `AGENTS.md` writes via `agentCmdOverrides.copilot`.
+- **`--client=t3` / `--client=generic`**: For T3 Code, Zed, and generic ACP clients — explicit ACP v1 negotiation + Named Pipe / Unix Socket HTTP-to-stdio MCP broker.
 
 ```text
-Orca IDE (`copilot` slot)
+Orca IDE (Custom ACP / `copilot` slot) · T3 Code · Generic ACP Client
    │  stdio JSON-RPC 2.0 (ACP v1)
    ▼
-bin/doubao-orca-shim(.cmd) ──► src/doubao-orca-shim.cjs
-   │  • allow_all (off/auto/on) ◄──► _permissions (ask_always/ask_risky/always_allow)
-   │  • mode (#agent/#plan)     ◄──► session/set_mode (default/auto/bypass_permissions/plan)
-   │  • model & effort passthrough (all account models & reasoning efforts discovered live)
-   │  • Zero workspace pollution (instructions stay in Orca temp dir, no QWEN.md etc.)
-   │  • Per-shim Named Pipe / Unix Socket broker + stdio MCP bridge (`orca_cli`)
-   │    ──► Isolates per-session Orca CLI identity despite Doubao's singleton service daemon
+bin/doubao-acp-bridge.js  /  bin/doubao-orca-shim(.cmd)
+   └──► src/doubao-orca-shim.cjs
+         • orca-custom : tags `_permissions` with category:"mode" + `orca_cli` broker + HTTP MCP bridge
+         • orca        : allow_all/mode(#agent/#plan) mapping + temp-dir instructions + `orca_cli` broker
+         • t3/generic  : explicit ACP v1 negotiation + Named Pipe/Unix Socket HTTP-to-stdio MCP bridge
    ▼
 @bytedance/doubao-cli (`doubao --acp` / `doubao`)
 ```
@@ -58,10 +60,11 @@ bin/doubao-orca-shim(.cmd) ──► src/doubao-orca-shim.cjs
 
 ## Feature Matrix
 
-Verified end-to-end on Windows 11 + Orca `1.4.326` + `@bytedance/doubao-cli@2.42.1`:
+Verified end-to-end on Windows 11 + Orca `1.4.326`–`1.4.328` + `@bytedance/doubao-cli@2.42.1`:
 
 | Capability | Status | Notes |
 |---|---|---|
+| Orca `v1.4.328+` Native Custom ACP (`--client=orca-custom`) | ✅ Verified (`v0.4.0`) | No `copilot` slot hijack or UI patch needed; native name/icon, 3-tier permissions (`ask_always / ask_risky / always_allow`), `orca_cli` multi-Bot isolation, and HTTP MCP bridging |
 | Native Chat streaming (multi-turn) | ✅ Verified | Works in Orca Desktop Chat UI and `orca agent launch / send / read` |
 | Automatic model & effort discovery | ✅ Verified | Discovers all models and reasoning effort levels via ACP `session/new` |
 | Permissions (Ask / Auto / Full Access) | ✅ Verified | 1:1 bidirectional mapping to `ask_always / ask_risky / always_allow` |
@@ -89,17 +92,33 @@ Verified end-to-end on Windows 11 + Orca `1.4.326` + `@bytedance/doubao-cli@2.42
   ```
 - Orca IDE installed (and you are not actively using GitHub Copilot CLI in Orca)
 
-### Setup (Recommended — Zero-Invasive)
+### Option A (Recommended): Orca `v1.4.328+` Native Custom ACP
 1. Clone this repository to a stable local folder (avoid spaces in path) and verify:
    ```bash
    npm test
    npm run test:live
    ```
-2. Open Orca **Settings → Agents** → expand **GitHub Copilot CLI**.
-3. Set **Command** to the absolute path of the bridge launcher:
+2. Open Orca **Settings → Agents → Add agent → Custom ACP**:
+   - **Name**: `Doubao` (or `豆包`)
+   - **ID**: `doubao`
+   - **Command**: `node` (or absolute path to `node.exe`)
+   - **Args**: `C:\path\to\orca-doubao-bridge\bin\doubao-acp-bridge.js --client=orca-custom`
+   - **Permission modes** (enables all 3 tiers natively without `-32602`):
+     - Ask: `ask_always`
+     - Auto: `ask_risky`
+     - Full access: `always_allow`
+   - **Login command** *(optional)*: `doubao login`
+   - **Icon URL** *(optional)*: `https://raw.githubusercontent.com/sanmumu-325/orca-doubao-bridge/main/docs/avatar.jpg`
+3. Click **Test connection** and save — survives all future Orca auto-updates with zero UI patching.
+
+> Note: Orca `v1.4.328` Custom ACP does not yet expose a native Plan mode button and writes `<!-- orca:begin -->` instructions into workspace `AGENTS.md`. If you want native Plan mode + zero workspace writes (or are on Orca `<= 1.4.327`), use Option B below.
+
+### Option B: Legacy `copilot` Slot Command Override (Native Plan Mode + Zero Workspace Writes)
+1. Open Orca **Settings → Agents** → expand **GitHub Copilot CLI**.
+2. Set **Command** to the absolute path of the bridge launcher:
    - **Windows**: `<repo>\bin\doubao-orca-shim.cmd`
    - **macOS / Linux**: `<repo>/bin/doubao-orca-shim` (run `chmod +x bin/doubao-orca-shim` first)
-4. Save and click **Re-detect**.
+3. Save and click **Re-detect**.
 
 ---
 
@@ -166,7 +185,7 @@ npm run ui:revert
 Set these environment variables in your client's agent settings for redacted JSONL traffic logs or overrides:
 - `DOUBAO_ORCA_SHIM_DEBUG=1` (logs to `stderr`)
 - `DOUBAO_ORCA_SHIM_LOG=/path/to/shim.log` (appends to file)
-- `DOUBAO_BRIDGE_CLIENT=auto|orca|t3|generic` (client profile override; same as `--client=...`)
+- `DOUBAO_BRIDGE_CLIENT=auto|orca|orca-custom|t3|generic` (client profile override; same as `--client=...`)
 - `DOUBAO_BRIDGE_INSTRUCTIONS_FILE=/path/to/rules.md` (optional standing instructions file; same as `--instructions-file`)
 - `DOUBAO_BRIDGE_DISABLE_HTTP_MCP=1` (disable HTTP-to-stdio MCP bridging)
 - `DOUBAO_CLI_ENTRY=/path/to/@bytedance/doubao-cli/scripts/run.cjs` (manual CLI entry override)

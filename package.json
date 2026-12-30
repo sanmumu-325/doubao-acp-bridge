@@ -1,6 +1,6 @@
 {
   "name": "orca-doubao-bridge",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Zero-dependency ACP v1 bidirectional bridge and HTTP-to-stdio MCP broker to use ByteDance Doubao CLI (@bytedance/doubao-cli) inside StablyAI Orca IDE, T3 Code, and generic ACP clients.",
   "license": "MIT",
   "type": "module",

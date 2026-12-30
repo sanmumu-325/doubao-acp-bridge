@@ -234,7 +234,7 @@ function runUnitTests() {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 
-  // 8. SSE parsing and MCP routing headers
+  // 8. SSE parsing, MCP routing headers, and Orca 1.4.328+ Custom ACP helpers
   const sseItems = shimMod.parseSsePayloads(
     'event: message\ndata: {"jsonrpc":"2.0","id":1,"result":{"ok":true}}\n\ndata: [DONE]\n\n'
   );
@@ -244,6 +244,25 @@ function runUnitTests() {
     shimMod.buildMcpRoutingHeaders({ method: "tools/call", params: { name: "delegate_task" } }),
     { "mcp-method": "tools/call", "mcp-name": "delegate_task" }
   );
+
+  assert.equal(shimMod.parseProxyFlags(["--client=orca-custom"], {}).explicitClient, "orca-custom");
+  assert.equal(shimMod.parseProxyFlags(["--client=custom-acp"], {}).explicitClient, "orca-custom");
+  assert.equal(shimMod.isOrcaClientMode("orca"), true);
+  assert.equal(shimMod.isOrcaClientMode("orca-custom"), true);
+  assert.equal(shimMod.isOrcaClientMode("t3"), false);
+
+  const tagged = shimMod.tagDoubaoPermissionsAsMode([
+    {
+      type: "select",
+      id: "_permissions",
+      name: "Permissions",
+      currentValue: "ask_always",
+      options: [{ value: "ask_always", name: "Always ask" }],
+    },
+    { type: "select", id: "model", name: "Model", category: "model", currentValue: "m1", options: [] },
+  ]);
+  assert.equal(tagged.find((o) => o.id === "_permissions")?.category, "mode");
+  assert.equal(tagged.find((o) => o.id === "model")?.category, "model");
 
   console.log("All offline unit tests PASSED!");
 }
@@ -769,6 +788,17 @@ async function runHttpMcpBrokerTests() {
     assert.ok(srv1.getDeletedSessions() >= 1, "Expected DELETE teardown for srv1");
     assert.ok(srv2.getDeletedSessions() >= 1, "Expected DELETE teardown for srv2");
 
+    // Also verify orca-custom mode injects orca_session_cli when Orca session token is present
+    const orcaCustomServers = shimMod.rewriteSessionMcpServers([], {
+      clientMode: "orca-custom",
+      broker: broker1,
+      env: {},
+      enableOrcaCli: true,
+      enableHttpMcp: true,
+    });
+    assert.equal(orcaCustomServers.length, 1);
+    assert.equal(orcaCustomServers[0].name, "orca_session_cli");
+
     console.log("All offline T3 / Generic HTTP-to-stdio MCP broker tests PASSED!");
   } finally {
     if (bridge1) bridge1.kill();
@@ -1193,6 +1223,83 @@ async function runLiveTests() {
   } finally {
     t3Child.kill();
     await new Promise((r) => mockHttpMcp.close(() => r()));
+  }
+
+  console.log("\n=== Live Test 4: Orca 1.4.328+ Custom ACP profile (--client=orca-custom) ===");
+  const customChild = spawn(process.execPath, [bridgeEntry, "--client=orca-custom"], {
+    stdio: ["pipe", "pipe", "pipe"],
+    windowsHide: true,
+  });
+
+  let customBuf = "";
+  const customPending = new Map();
+  let customNextId = 1;
+  const customRpc = (method, params) => {
+    const id = customNextId++;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(`Orca Custom RPC timeout: ${method}`)), 30000);
+      customPending.set(id, (msg) => {
+        clearTimeout(timer);
+        if (msg.error) reject(new Error(`Orca Custom RPC error (${method}): ${JSON.stringify(msg.error)}`));
+        else resolve(msg.result);
+      });
+      customChild.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
+    });
+  };
+
+  customChild.stdout.on("data", (d) => {
+    customBuf += d.toString("utf8");
+    let idx;
+    while ((idx = customBuf.indexOf("\n")) >= 0) {
+      const line = customBuf.slice(0, idx).trim();
+      customBuf = customBuf.slice(idx + 1);
+      if (!line) continue;
+      const msg = JSON.parse(line);
+      if (msg.id !== undefined && customPending.has(msg.id)) {
+        const fn = customPending.get(msg.id);
+        customPending.delete(msg.id);
+        fn(msg);
+      }
+    }
+  });
+  customChild.stderr.on("data", (d) => process.stderr.write("[orca-custom stderr] " + d.toString("utf8")));
+
+  try {
+    const initRes = await customRpc("initialize", {
+      protocolVersion: 1,
+      clientCapabilities: { elicitation: { form: {} } },
+      clientInfo: { name: "orca", version: "1.4.328" },
+    });
+    assert.equal(initRes.protocolVersion, 1);
+    assert.equal(initRes.agentCapabilities?.mcpCapabilities?.http, true);
+
+    const sessRes = await customRpc("session/new", { cwd: process.cwd(), mcpServers: [] });
+    const sid = sessRes.sessionId;
+    assert.ok(sid, "Expected sessionId");
+    // Must NOT synthesize Copilot allow_all; MUST tag Doubao's _permissions with category: "mode"
+    assert.equal(sessRes.configOptions.find((o) => o.id === "allow_all"), undefined);
+    const modePerm = sessRes.configOptions.find((o) => o.category === "mode" && o.type === "select");
+    assert.ok(modePerm, "Expected _permissions tagged with category: mode for Orca Custom ACP");
+    assert.equal(modePerm.id, "_permissions");
+
+    // Verify all 3 Doubao permission modes via both `_permissions` and fallback `mode`
+    for (const [cfgId, val] of [
+      ["_permissions", "ask_risky"],
+      ["_permissions", "always_allow"],
+      ["mode", "ask_always"],
+    ]) {
+      const res = await customRpc("session/set_config_option", {
+        sessionId: sid,
+        configId: cfgId,
+        value: val,
+      });
+      const updated = res.configOptions.find((o) => o.id === "_permissions");
+      assert.equal(updated?.category, "mode");
+      assert.equal(updated?.currentValue, val);
+    }
+    console.log("Orca 1.4.328+ Custom ACP (_permissions category:mode + 3-tier perms): CONFIRMED");
+  } finally {
+    customChild.kill();
   }
 }
 

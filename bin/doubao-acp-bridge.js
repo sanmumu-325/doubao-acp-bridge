@@ -10,8 +10,8 @@
  *   commandArgs: ["/abs/path/to/bin/doubao-acp-bridge.js"]
  *
  * Optional flags:
- *   --client=auto|orca|t3|generic   Client compatibility profile (default: auto)
- *   --instructions-file=<path>      Optional standing instructions file (repeatable)
+ *   --client=auto|orca|orca-custom|t3|generic   Client compatibility profile (default: auto)
+ *   --instructions-file=<path>                  Optional standing instructions file (repeatable)
  *   --model=<id>, --effort=<level>, -C <dir>, --skill-dir <dir>, --permission-mode <mode>
  */
 

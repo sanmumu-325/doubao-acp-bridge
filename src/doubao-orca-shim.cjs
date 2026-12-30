@@ -9,7 +9,7 @@
  *
  * Environment variables:
  *   DOUBAO_CLI_ENTRY               Optional absolute path to @bytedance/doubao-cli/scripts/run.cjs
- *   DOUBAO_BRIDGE_CLIENT           Optional client profile: "auto" (default), "orca", "t3", or "generic"
+ *   DOUBAO_BRIDGE_CLIENT           Optional client profile: "auto" (default), "orca", "orca-custom", "t3", or "generic"
  *   DOUBAO_BRIDGE_INSTRUCTIONS_FILE Optional path to a standing workspace instructions file
  *   DOUBAO_BRIDGE_DISABLE_HTTP_MCP Set to "1" to disable Named Pipe / Unix Socket HTTP-to-stdio MCP bridging
  *   DOUBAO_ORCA_SHIM_DEBUG         Set to "1" or "true" to emit redacted JSON-RPC debug logs to stderr
@@ -217,13 +217,44 @@ function readStandingInstructions(clientMode, instructionFiles = [], env = proce
   return parts.length > 0 ? parts.join("\n\n") : null;
 }
 
-const VALID_CLIENT_MODES = new Set(["auto", "orca", "t3", "generic"]);
+const VALID_CLIENT_MODES = new Set(["auto", "orca", "orca-custom", "t3", "generic"]);
 
 function normalizeClientMode(raw) {
   if (typeof raw !== "string") return null;
   const lower = raw.trim().toLowerCase();
   if (lower === "t3code" || lower === "t3-code" || lower === "t3_code") return "t3";
+  if (
+    lower === "orca_custom" ||
+    lower === "orcacustom" ||
+    lower === "orca-custom-acp" ||
+    lower === "custom-acp"
+  ) {
+    return "orca-custom";
+  }
   return VALID_CLIENT_MODES.has(lower) ? lower : null;
+}
+
+function isOrcaClientMode(mode) {
+  return mode === "orca" || mode === "orca-custom";
+}
+
+function tagDoubaoPermissionsAsMode(rawConfigOptions) {
+  if (!Array.isArray(rawConfigOptions)) return rawConfigOptions;
+  let changed = false;
+  const mapped = rawConfigOptions.map((opt) => {
+    if (
+      opt &&
+      typeof opt === "object" &&
+      opt.id === "_permissions" &&
+      opt.type === "select" &&
+      !opt.category
+    ) {
+      changed = true;
+      return { ...opt, category: "mode" };
+    }
+    return opt;
+  });
+  return changed ? mapped : rawConfigOptions;
 }
 
 function parseProxyFlags(rawArgs = [], env = process.env) {
@@ -778,8 +809,8 @@ function rewriteSessionMcpServers(rawServers, { clientMode, broker, env = proces
     }
   }
 
-  // Inject Orca CLI stdio bridge ONLY in Orca mode when enabled
-  if (clientMode === "orca" && enableOrcaCli && broker) {
+  // Inject Orca CLI stdio bridge ONLY in Orca modes (`orca` or `orca-custom`) when enabled
+  if (isOrcaClientMode(clientMode) && enableOrcaCli && broker) {
     return injectOrcaMcpServer(out, broker.buildMcpServerEntry());
   }
 
@@ -1316,8 +1347,12 @@ function runAcpProxy(rawArgs) {
     return getEffectiveClientMode() === "orca" && negotiatedProtocolVersion === 1;
   }
 
+  function isOrcaCustomDialectActive() {
+    return getEffectiveClientMode() === "orca-custom" && negotiatedProtocolVersion === 1;
+  }
+
   function isOrcaCliBridgeActive() {
-    return getEffectiveClientMode() === "orca" && orcaCliEnabled && Boolean(broker);
+    return isOrcaClientMode(getEffectiveClientMode()) && orcaCliEnabled && Boolean(broker);
   }
 
   if (orcaCliEnabled || httpMcpEnabled) {
@@ -1327,7 +1362,7 @@ function runAcpProxy(rawArgs) {
       getDefaultCwd: () => defaultCwd,
       bridgePath: orcaBridgePath,
       httpBridgePath,
-      isOrcaCliAllowed: () => getEffectiveClientMode() === "orca" && orcaCliEnabled,
+      isOrcaCliAllowed: () => isOrcaClientMode(getEffectiveClientMode()) && orcaCliEnabled,
     })
       .then((started) => {
         broker = started;
@@ -1533,6 +1568,23 @@ function runAcpProxy(rawArgs) {
         return;
       }
 
+      if (isOrcaCustomDialectActive()) {
+        if (idKey !== null) {
+          pending.set(idKey, { kind: "set_config_orca_custom", origId: msg.id, sessionId: sid });
+        }
+        // Orca 1.4.328+ Custom ACP selects configOptions with category === "mode" (finding `_permissions`),
+        // or falls back to configId: "mode". Rewrite fallback "mode" with Doubao perm values to "_permissions".
+        if (configId === "mode" && typeof value === "string" && value in DOUBAO_PERM_TO_ORCA_PERM) {
+          writeToDoubao({
+            ...msg,
+            params: { ...params, configId: "_permissions" },
+          });
+          return;
+        }
+        writeToDoubao(msg);
+        return;
+      }
+
       if (isOrcaDialectActive() && idKey !== null) {
         pending.set(idKey, { kind: "set_config_passthrough", origId: msg.id, sessionId: sid });
       }
@@ -1681,6 +1733,16 @@ function runAcpProxy(rawArgs) {
           const session = getSession(sid);
           session.instructionsInjected = !req.isNew;
 
+          if (isOrcaCustomDialectActive()) {
+            const tagged = tagDoubaoPermissionsAsMode(result.configOptions);
+            if (tagged !== result.configOptions) {
+              writeToClient({ ...msg, result: { ...result, configOptions: tagged } });
+              return;
+            }
+            writeToClient(msg);
+            return;
+          }
+
           if (!isOrcaDialectActive()) {
             writeToClient(msg);
             return;
@@ -1702,6 +1764,17 @@ function runAcpProxy(rawArgs) {
             configOptions: buildOrcaConfigOptions(session, result.configOptions),
           };
           writeToClient({ ...msg, result: rewritten });
+          return;
+        }
+
+        if (req.kind === "set_config_orca_custom") {
+          const result = msg.result || {};
+          const tagged = tagDoubaoPermissionsAsMode(result.configOptions);
+          if (tagged !== result.configOptions) {
+            writeToClient({ ...msg, result: { ...result, configOptions: tagged } });
+            return;
+          }
+          writeToClient(msg);
           return;
         }
 
@@ -1781,6 +1854,24 @@ function runAcpProxy(rawArgs) {
           },
         });
         return;
+      }
+
+      if (
+        isOrcaCustomDialectActive() &&
+        update.sessionUpdate === "config_option_update" &&
+        Array.isArray(update.configOptions)
+      ) {
+        const tagged = tagDoubaoPermissionsAsMode(update.configOptions);
+        if (tagged !== update.configOptions) {
+          writeToClient({
+            ...msg,
+            params: {
+              ...msg.params,
+              update: { ...update, configOptions: tagged },
+            },
+          });
+          return;
+        }
       }
 
       if (
@@ -2033,6 +2124,8 @@ if (require.main === module) {
     detectClientModeFromInitParams,
     normalizeInitializeParams,
     readStandingInstructions,
+    tagDoubaoPermissionsAsMode,
+    isOrcaClientMode,
     buildOrcaConfigOptions,
     buildOrcaModes,
     sanitizeToolUpdate,
