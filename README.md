@@ -1,10 +1,11 @@
 <p align="center">
-  <img src="./docs/avatar.jpg" width="112" height="112" alt="doubao-acp-bridge avatar" style="border-radius: 24px;" />
+  <img src="https://raw.githubusercontent.com/sanmumu-325/doubao-acp-bridge/main/docs/avatar.jpg" width="112" height="112" alt="doubao-acp-bridge avatar" style="border-radius: 24px;" />
 </p>
 
 <h1 align="center">doubao-acp-bridge</h1>
 
 <p align="center">
+  <a href="https://www.npmjs.com/package/doubao-acp-bridge"><img src="https://img.shields.io/npm/v/doubao-acp-bridge.svg" alt="npm version" /></a>
   <a href="https://github.com/sanmumu-325/doubao-acp-bridge/actions/workflows/ci.yml"><img src="https://github.com/sanmumu-325/doubao-acp-bridge/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT" /></a>
   <a href="https://nodejs.org/"><img src="https://img.shields.io/badge/Node.js-%3E%3D18-339933.svg" alt="Node.js >= 18" /></a>
@@ -22,11 +23,11 @@
 > **模型与成本亮点**：接入后可在 Orca 中直接调用豆包 CLI 账号下的 **20+ 款模型**（豆包 2.2 / Kimi K3.1 / Qwen 4 Max / GLM 5.4 / DeepSeek 等）。目前 **`DeepSeek V4.1 Flash`（`1214`）有限时 `0.01x` 超低倍率**，配合豆包订阅的 **「小额免费」** 活动与赠送额度，日常代码辅助、Bot 巡检与多轮协作的单次消耗极低，大量小额调用直接显示免费*（具体倍率与活动有效期以豆包官方页面为准）*。
 
 <p align="center">
-  <img src="./docs/demo.png" width="760" alt="Orca IDE 中原生选择豆包 CLI、20+ 模型与推理强度效果截图" />
+  <img src="https://raw.githubusercontent.com/sanmumu-325/doubao-acp-bridge/main/docs/demo.png" width="760" alt="Orca IDE 中原生选择豆包 CLI、20+ 模型与推理强度效果截图" />
 </p>
 
 <p align="center">
-  <img src="./docs/billing-free.png" width="520" alt="豆包订阅中 Orca 实际调用命中「小额免费」记录截图" />
+  <img src="https://raw.githubusercontent.com/sanmumu-325/doubao-acp-bridge/main/docs/billing-free.png" width="520" alt="豆包订阅中 Orca 实际调用命中「小额免费」记录截图" />
 </p>
 
 > **免责声明**：本项目为独立社区适配工具，与 **ByteDance（字节跳动 / 豆包）** 及 **StablyAI（Orca）** 官方无任何隶属关系。本项目不绕过任何登录鉴权或付费机制，仓库中仅包含 AI 生成的示例二次元头像（`docs/avatar.jpg`），不附带第三方官方版权图标。
@@ -111,6 +112,13 @@ bin/doubao-acp-bridge.js  /  bin/doubao-orca-shim(.cmd)
 
 ### 方案 A（推荐，完整体验）：Orca `copilot` 槽位命令覆盖
 
+**方式一（最简，npm 全局安装，无需克隆仓库）**：
+```bash
+npm install -g doubao-acp-bridge
+```
+然后在 Orca **Settings → Agents → GitHub Copilot CLI → Command** 中直接填 `doubao-orca-shim`（或填 `where doubao-orca-shim` / `which doubao-orca-shim` 查到的绝对路径），保存后点 **Re-detect** 即可。
+
+**方式二（从源码仓库运行）**：
 1. 克隆仓库到固定路径并验证：
    ```bash
    git clone https://github.com/sanmumu-325/doubao-acp-bridge.git
@@ -128,11 +136,12 @@ bin/doubao-acp-bridge.js  /  bin/doubao-orca-shim(.cmd)
 
 如果你本机正在使用原版 GitHub Copilot CLI，或不希望在更新后重跑 UI 补丁，打开 Orca **设置 → 智能体 → 添加自定义智能体 → 聊天界面 (ACP)**：
 - **名称**：`豆包`（或 `Doubao`） / **ID**：`doubao`
-- **命令**：`node`（或绝对路径如 `C:\Program Files\nodejs\node.exe`）
-- **参数**（⚠️ **Windows 请务必使用正斜杠 `/`**，因为 Orca 参数框会把未加引号的反斜杠 `\` 当转义符吃掉）：
-  ```text
-  C:/path/to/doubao-acp-bridge/bin/doubao-acp-bridge.js --client=orca-custom
-  ```
+- **命令 & 参数**（二选一）：
+  - **最简（免克隆，直接 `npx`）**：命令填 `npx`，参数填 `-y doubao-acp-bridge --client=orca-custom`（或先 `npm i -g doubao-acp-bridge`，命令填 `doubao-acp-bridge`，参数填 `--client=orca-custom`）
+  - **本地源码**：命令填 `node`，参数填（⚠️ **Windows 请务必使用正斜杠 `/`**，因为 Orca 参数框会把未加引号的反斜杠 `\` 当转义符吃掉）：
+    ```text
+    C:/path/to/doubao-acp-bridge/bin/doubao-acp-bridge.js --client=orca-custom
+    ```
 - **高级选项 → 图标 URL**（可选）：
   `https://raw.githubusercontent.com/sanmumu-325/doubao-acp-bridge/main/docs/avatar.jpg`
 - **高级选项 → 登录命令**（可选）：`doubao login`
@@ -163,12 +172,21 @@ npm run config:clear
 
 ### 1. 在 T3 Code UI 中配置
 打开 **Settings → Providers → Add provider → Set up manually → Run a local command**：
-- **Command**：`node`（或 Node.js 绝对路径，如 `C:\Program Files\nodejs\node.exe`）
-- **Arguments（逐行填写）**：
-  ```text
-  C:\path\to\doubao-acp-bridge\bin\doubao-acp-bridge.js
-  --client=t3
-  ```
+- **方式一（最简，免克隆仓库）**：
+  - **Command**：`npx`（或先 `npm i -g doubao-acp-bridge` 后直接填 `doubao-acp-bridge`）
+  - **Arguments（逐行填写）**：
+    ```text
+    -y
+    doubao-acp-bridge
+    --client=t3
+    ```
+- **方式二（本地克隆源码）**：
+  - **Command**：`node`（或 Node.js 绝对路径，如 `C:\Program Files\nodejs\node.exe`）
+  - **Arguments（逐行填写）**：
+    ```text
+    C:\path\to\doubao-acp-bridge\bin\doubao-acp-bridge.js
+    --client=t3
+    ```
   *(不传 `--client=t3` 也会通过 `T3CODE_THREAD_ID` / `T3_ACP_MCP_ENDPOINT` 或 `initialize.clientInfo.name` 自动识别为 `t3` 模式；其他 ACP 客户端可传 `--client=generic`，还可通过 `--instructions-file <路径>` 附加常驻指令文件。)*
 
 参考 `providerInstances` 配置形状（以 T3 Code 实际设置字段为准）：

@@ -1,10 +1,11 @@
 <p align="center">
-  <img src="./docs/avatar.jpg" width="112" height="112" alt="doubao-acp-bridge avatar" style="border-radius: 24px;" />
+  <img src="https://raw.githubusercontent.com/sanmumu-325/doubao-acp-bridge/main/docs/avatar.jpg" width="112" height="112" alt="doubao-acp-bridge avatar" style="border-radius: 24px;" />
 </p>
 
 <h1 align="center">doubao-acp-bridge</h1>
 
 <p align="center">
+  <a href="https://www.npmjs.com/package/doubao-acp-bridge"><img src="https://img.shields.io/npm/v/doubao-acp-bridge.svg" alt="npm version" /></a>
   <a href="https://github.com/sanmumu-325/doubao-acp-bridge/actions/workflows/ci.yml"><img src="https://github.com/sanmumu-325/doubao-acp-bridge/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT" /></a>
   <a href="https://nodejs.org/"><img src="https://img.shields.io/badge/Node.js-%3E%3D18-339933.svg" alt="Node.js >= 18" /></a>
@@ -20,11 +21,11 @@ Zero-dependency bidirectional **ACP v1 JSON-RPC** bridge and HTTP-to-stdio MCP b
 > **Why connect Doubao CLI to Orca?** Besides unlocking **20+ models** (Doubao 2.2, Kimi K3.1, Qwen 4 Max, GLM 5.4, DeepSeek, etc.) natively inside Orca, **`DeepSeek V4.1 Flash (1214)` currently has a limited-time `0.01x` multiplier**, and Doubao subscription's **Small-Usage Free (`小额免费`)** promotion makes everyday coding, Bot checks, and multi-turn orchestration virtually free across small turns *(exact multipliers and promotional periods are subject to ByteDance Doubao's official terms)*.
 
 <p align="center">
-  <img src="./docs/demo.png" width="760" alt="Doubao CLI running natively inside Orca IDE with 20+ models and reasoning effort selector" />
+  <img src="https://raw.githubusercontent.com/sanmumu-325/doubao-acp-bridge/main/docs/demo.png" width="760" alt="Doubao CLI running natively inside Orca IDE with 20+ models and reasoning effort selector" />
 </p>
 
 <p align="center">
-  <img src="./docs/billing-free.png" width="520" alt="Doubao subscription billing history showing Orca turns waived under the Small-Usage Free promotion" />
+  <img src="https://raw.githubusercontent.com/sanmumu-325/doubao-acp-bridge/main/docs/billing-free.png" width="520" alt="Doubao subscription billing history showing Orca turns waived under the Small-Usage Free promotion" />
 </p>
 
 > **Disclaimer**: Independent community project unaffiliated with **ByteDance (Doubao)** or **StablyAI (Orca)**. Does not bypass any authentication or billing controls, and bundles no third-party copyrighted icons (`docs/avatar.jpg` is an AI-generated sample anime avatar).
@@ -105,6 +106,13 @@ Verified end-to-end on Windows 11 + Orca `1.4.326`–`1.4.328` + `@bytedance/dou
 | Native name/icon surviving updates | ⚠️ Optional `patch-orca-ui.mjs` (verified on `1.4.328`) | ✅ Native, survives all updates |
 
 ### Option A (Recommended Today): `copilot` Slot Command Override
+**Fastest (global npm install, no clone needed):**
+```bash
+npm install -g doubao-acp-bridge
+```
+Then open Orca **Settings → Agents → GitHub Copilot CLI**, set **Command** to `doubao-orca-shim` (or its absolute path from `where doubao-orca-shim` / `which doubao-orca-shim`), save, and click **Re-detect**.
+
+**Or from a local clone:**
 1. Clone this repository to a stable local folder (avoid spaces in path) and verify:
    ```bash
    npm test
@@ -119,11 +127,12 @@ Verified end-to-end on Windows 11 + Orca `1.4.326`–`1.4.328` + `@bytedance/dou
 ### Option B: Orca `v1.4.328+` Native Custom ACP (No Slot Hijack / No UI Patch)
 Open Orca **Settings → Agents → Add agent → Chat (ACP)**:
 - **Name**: `Doubao` (or `豆包`) / **ID**: `doubao`
-- **Command**: `node` (or absolute path to `node.exe`)
-- **Args** (⚠️ **Use forward slashes `/` on Windows** — Orca's args parser treats unquoted backslashes `\` as escapes):
-  ```text
-  C:/path/to/doubao-acp-bridge/bin/doubao-acp-bridge.js --client=orca-custom
-  ```
+- **Command & Args** (choose one):
+  - **Zero-clone (`npx`)**: Command `npx`, Args `-y doubao-acp-bridge --client=orca-custom` (or `npm i -g doubao-acp-bridge` then Command `doubao-acp-bridge`, Args `--client=orca-custom`)
+  - **From local clone**: Command `node`, Args (⚠️ **Use forward slashes `/` on Windows** — Orca's args parser treats unquoted backslashes `\` as escapes):
+    ```text
+    C:/path/to/doubao-acp-bridge/bin/doubao-acp-bridge.js --client=orca-custom
+    ```
 - **Advanced → Icon URL** *(optional)*: `https://raw.githubusercontent.com/sanmumu-325/doubao-acp-bridge/main/docs/avatar.jpg`
 - **Advanced → Login command** *(optional)*: `doubao login`
 - **Advanced → Permission modes** (enables all 3 tiers natively without `-32602`):
@@ -140,12 +149,21 @@ For ACP clients that invoke an executable + literal argument array directly with
 
 ### T3 Code Setup
 In T3 Code, open **Settings → Providers → Add provider → Set up manually → Run a local command**:
-- **Command**: `node` (or absolute path to `node.exe`)
-- **Arguments** (one per line):
-  ```text
-  C:\path\to\doubao-acp-bridge\bin\doubao-acp-bridge.js
-  --client=t3
-  ```
+- **Zero-clone (`npx`)**:
+  - **Command**: `npx` (or install globally with `npm i -g doubao-acp-bridge` and set Command to `doubao-acp-bridge`)
+  - **Arguments** (one per line):
+    ```text
+    -y
+    doubao-acp-bridge
+    --client=t3
+    ```
+- **Or from a local clone**:
+  - **Command**: `node` (or absolute path to `node.exe`)
+  - **Arguments** (one per line):
+    ```text
+    C:\path\to\doubao-acp-bridge\bin\doubao-acp-bridge.js
+    --client=t3
+    ```
   *(`--client=t3` is also auto-detected from `T3CODE_THREAD_ID` / `T3_ACP_MCP_ENDPOINT` or `initialize.clientInfo.name`; use `--client=generic` for other ACP clients, and optionally `--instructions-file <path>` for standing instructions.)*
 
 ### What `v0.3.0` Handles for T3 Code / Generic Clients

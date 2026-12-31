@@ -1,19 +1,28 @@
 {
   "name": "doubao-acp-bridge",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Zero-dependency ACP v1 bidirectional bridge and HTTP-to-stdio MCP broker to use ByteDance Doubao CLI (@bytedance/doubao-cli) inside StablyAI Orca IDE, T3 Code, and generic ACP clients.",
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/sanmumu-325/doubao-acp-bridge.git"
+    "url": "git+https://github.com/sanmumu-325/doubao-acp-bridge.git"
   },
   "homepage": "https://github.com/sanmumu-325/doubao-acp-bridge#readme",
   "bugs": {
     "url": "https://github.com/sanmumu-325/doubao-acp-bridge/issues"
   },
   "type": "module",
+  "files": [
+    "bin/",
+    "src/",
+    "scripts/",
+    "README.md",
+    "README.en.md",
+    "LICENSE"
+  ],
   "bin": {
-    "doubao-acp-bridge": "./bin/doubao-acp-bridge.js"
+    "doubao-acp-bridge": "bin/doubao-acp-bridge.js",
+    "doubao-orca-shim": "src/doubao-orca-shim.cjs"
   },
   "engines": {
     "node": ">=18.0.0"
