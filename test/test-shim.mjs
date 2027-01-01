@@ -264,6 +264,103 @@ function runUnitTests() {
   assert.equal(tagged.find((o) => o.id === "_permissions")?.category, "mode");
   assert.equal(tagged.find((o) => o.id === "model")?.category, "model");
 
+  // 9. Doubao CLI entry & command resolution (bun / pnpm / npm / PATH .exe & .cmd)
+  {
+    const bunWinEntry =
+      "C:\\Users\\alice\\.bun\\install\\global\\node_modules\\@bytedance\\doubao-cli\\scripts\\run.cjs";
+    assert.equal(
+      shimMod.resolveDoubaoEntry({
+        platform: "win32",
+        homeDir: "C:\\Users\\alice",
+        env: { USERPROFILE: "C:\\Users\\alice", APPDATA: "C:\\Users\\alice\\AppData\\Roaming" },
+        execPath: "C:\\Users\\alice\\.bun\\bin\\bun.exe",
+        existsSync: (p) => p === bunWinEntry,
+      }),
+      bunWinEntry
+    );
+
+    const customBunEntry =
+      "D:\\tools\\bun\\install\\global\\node_modules\\@bytedance\\doubao-cli\\scripts\\run.cjs";
+    assert.equal(
+      shimMod.resolveDoubaoEntry({
+        platform: "win32",
+        homeDir: "C:\\Users\\alice",
+        env: { USERPROFILE: "C:\\Users\\alice", BUN_INSTALL: "D:\\tools\\bun" },
+        execPath: "",
+        existsSync: (p) => p === customBunEntry,
+      }),
+      customBunEntry
+    );
+
+    const bunPosixEntry =
+      "/home/alice/.bun/install/global/node_modules/@bytedance/doubao-cli/scripts/run.cjs";
+    assert.equal(
+      shimMod.resolveDoubaoEntry({
+        platform: "linux",
+        homeDir: "/home/alice",
+        env: { HOME: "/home/alice" },
+        execPath: "/usr/bin/node",
+        existsSync: (p) => p === bunPosixEntry,
+      }),
+      bunPosixEntry
+    );
+
+    const pnpmWinEntry =
+      "C:\\Users\\alice\\AppData\\Local\\pnpm\\global\\5\\node_modules\\@bytedance\\doubao-cli\\scripts\\run.cjs";
+    assert.equal(
+      shimMod.resolveDoubaoEntry({
+        platform: "win32",
+        homeDir: "C:\\Users\\alice",
+        env: { USERPROFILE: "C:\\Users\\alice", LOCALAPPDATA: "C:\\Users\\alice\\AppData\\Local" },
+        execPath: "",
+        existsSync: (p) => p === pnpmWinEntry,
+      }),
+      pnpmWinEntry
+    );
+
+    // Command fallback on Windows: bun-installed doubao.exe should run directly without shell
+    const bunWinExe = "C:\\Users\\alice\\.bun\\bin\\doubao.exe";
+    assert.deepEqual(
+      shimMod.resolveDoubaoCommand({
+        platform: "win32",
+        homeDir: "C:\\Users\\alice",
+        env: {
+          USERPROFILE: "C:\\Users\\alice",
+          PATH: "C:\\Windows\\System32;C:\\Users\\alice\\.bun\\bin",
+        },
+        existsSync: (p) => p === bunWinExe,
+      }),
+      { command: bunWinExe, shell: false }
+    );
+
+    // Command fallback on Windows: npm doubao.cmd should keep shell: true
+    const npmWinCmd = "C:\\Users\\alice\\AppData\\Roaming\\npm\\doubao.cmd";
+    assert.deepEqual(
+      shimMod.resolveDoubaoCommand({
+        platform: "win32",
+        homeDir: "C:\\Users\\alice",
+        env: {
+          USERPROFILE: "C:\\Users\\alice",
+          APPDATA: "C:\\Users\\alice\\AppData\\Roaming",
+          PATH: "C:\\Windows\\System32",
+        },
+        existsSync: (p) => p === npmWinCmd,
+      }),
+      { command: npmWinCmd, shell: true }
+    );
+
+    // Command fallback on Windows when nothing exists: should fall back to generic "doubao" (not hardcoded doubao.cmd)
+    assert.deepEqual(
+      shimMod.resolveDoubaoCommand({
+        platform: "win32",
+        homeDir: "C:\\Users\\alice",
+        env: { USERPROFILE: "C:\\Users\\alice", PATH: "C:\\Windows\\System32" },
+        existsSync: () => false,
+      }),
+      { command: "doubao", shell: true }
+    );
+  }
+
   console.log("All offline unit tests PASSED!");
 }
 

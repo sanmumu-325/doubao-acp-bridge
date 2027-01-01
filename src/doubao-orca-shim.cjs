@@ -105,60 +105,171 @@ function debugLog(tag, payload) {
   }
 }
 
-function resolveDoubaoEntry() {
+function resolveDoubaoEntry(opts = {}) {
+  const env = opts.env || process.env;
+  const platform = opts.platform || process.platform;
+  const pathMod = platform === "win32" ? path.win32 : path.posix;
+  const exists = opts.existsSync || fs.existsSync;
+  const home =
+    opts.homeDir !== undefined
+      ? opts.homeDir
+      : platform === "win32"
+        ? env.USERPROFILE || os.homedir() || env.HOME || ""
+        : env.HOME || os.homedir() || "";
+  const execPath = opts.execPath !== undefined ? opts.execPath : process.execPath;
+
+  const entryInNodeModules = (nmDir) =>
+    pathMod.join(nmDir, "@bytedance", "doubao-cli", "scripts", "run.cjs");
+
   const candidates = [];
-  if (process.env.DOUBAO_CLI_ENTRY) {
-    candidates.push(process.env.DOUBAO_CLI_ENTRY);
+  if (env.DOUBAO_CLI_ENTRY) {
+    candidates.push(env.DOUBAO_CLI_ENTRY);
   }
-  if (process.platform === "win32") {
-    if (process.env.APPDATA) {
-      candidates.push(
-        path.join(
-          process.env.APPDATA,
-          "npm",
-          "node_modules",
-          "@bytedance",
-          "doubao-cli",
-          "scripts",
-          "run.cjs"
-        )
-      );
+
+  if (platform === "win32") {
+    if (env.APPDATA) {
+      candidates.push(entryInNodeModules(pathMod.join(env.APPDATA, "npm", "node_modules")));
     }
-    const home = process.env.USERPROFILE || os.homedir();
     if (home) {
       candidates.push(
-        path.join(
-          home,
-          "AppData",
-          "Roaming",
-          "npm",
-          "node_modules",
-          "@bytedance",
-          "doubao-cli",
-          "scripts",
-          "run.cjs"
+        entryInNodeModules(pathMod.join(home, "AppData", "Roaming", "npm", "node_modules"))
+      );
+    }
+    if (env.NPM_CONFIG_PREFIX) {
+      candidates.push(entryInNodeModules(pathMod.join(env.NPM_CONFIG_PREFIX, "node_modules")));
+    }
+    if (env.BUN_INSTALL) {
+      candidates.push(
+        entryInNodeModules(pathMod.join(env.BUN_INSTALL, "install", "global", "node_modules"))
+      );
+    }
+    if (home) {
+      candidates.push(
+        entryInNodeModules(pathMod.join(home, ".bun", "install", "global", "node_modules"))
+      );
+    }
+    if (env.PNPM_HOME) {
+      candidates.push(
+        entryInNodeModules(pathMod.join(env.PNPM_HOME, "global", "5", "node_modules"))
+      );
+    }
+    if (env.LOCALAPPDATA) {
+      candidates.push(
+        entryInNodeModules(pathMod.join(env.LOCALAPPDATA, "pnpm", "global", "5", "node_modules"))
+      );
+    }
+    if (home) {
+      candidates.push(
+        entryInNodeModules(
+          pathMod.join(home, "AppData", "Local", "pnpm", "global", "5", "node_modules")
         )
       );
     }
+    if (execPath) {
+      candidates.push(entryInNodeModules(pathMod.join(pathMod.dirname(execPath), "node_modules")));
+    }
+  } else {
+    if (env.NPM_CONFIG_PREFIX) {
+      candidates.push(
+        entryInNodeModules(pathMod.join(env.NPM_CONFIG_PREFIX, "lib", "node_modules"))
+      );
+    }
+    if (env.BUN_INSTALL) {
+      candidates.push(
+        entryInNodeModules(pathMod.join(env.BUN_INSTALL, "install", "global", "node_modules"))
+      );
+    }
+    if (home) {
+      candidates.push(
+        entryInNodeModules(pathMod.join(home, ".bun", "install", "global", "node_modules"))
+      );
+    }
+    if (env.PNPM_HOME) {
+      candidates.push(
+        entryInNodeModules(pathMod.join(env.PNPM_HOME, "global", "5", "node_modules"))
+      );
+    }
+    if (execPath) {
+      candidates.push(
+        entryInNodeModules(pathMod.join(pathMod.dirname(execPath), "..", "lib", "node_modules"))
+      );
+    }
   }
+
+  const seen = new Set();
   for (const p of candidates) {
-    if (p && fs.existsSync(p)) return p;
+    if (!p || seen.has(p)) continue;
+    seen.add(p);
+    if (exists(p)) return p;
   }
   return null;
 }
 
+function resolveDoubaoCommand(opts = {}) {
+  const env = opts.env || process.env;
+  const platform = opts.platform || process.platform;
+  const pathMod = platform === "win32" ? path.win32 : path.posix;
+  const delim = platform === "win32" ? ";" : ":";
+  const exists = opts.existsSync || fs.existsSync;
+  const home =
+    opts.homeDir !== undefined
+      ? opts.homeDir
+      : platform === "win32"
+        ? env.USERPROFILE || os.homedir() || env.HOME || ""
+        : env.HOME || os.homedir() || "";
+
+  const rawPath = env.PATH || env.Path || "";
+  const dirs = [];
+  for (const seg of rawPath.split(delim)) {
+    const cleaned = seg.trim().replace(/^"(.*)"$/, "$1");
+    if (cleaned) dirs.push(cleaned);
+  }
+  if (env.BUN_INSTALL) dirs.push(pathMod.join(env.BUN_INSTALL, "bin"));
+  if (home) dirs.push(pathMod.join(home, ".bun", "bin"));
+  if (platform === "win32") {
+    if (env.APPDATA) dirs.push(pathMod.join(env.APPDATA, "npm"));
+    if (env.PNPM_HOME) dirs.push(env.PNPM_HOME);
+    if (env.LOCALAPPDATA) dirs.push(pathMod.join(env.LOCALAPPDATA, "pnpm"));
+    if (home) dirs.push(pathMod.join(home, ".local", "bin"));
+  } else {
+    if (env.PNPM_HOME) dirs.push(env.PNPM_HOME);
+    if (home) dirs.push(pathMod.join(home, ".local", "bin"));
+  }
+
+  const names = platform === "win32" ? ["doubao.exe", "doubao.cmd", "doubao.bat"] : ["doubao"];
+  const seenDirs = new Set();
+  for (const dir of dirs) {
+    const key = platform === "win32" ? dir.toLowerCase() : dir;
+    if (!dir || seenDirs.has(key)) continue;
+    seenDirs.add(key);
+    for (const name of names) {
+      const candidate = pathMod.join(dir, name);
+      if (exists(candidate)) {
+        const needsShell = platform === "win32" && /\.(cmd|bat)$/i.test(name);
+        return { command: candidate, shell: needsShell };
+      }
+    }
+  }
+
+  return {
+    command: "doubao",
+    shell: platform === "win32",
+  };
+}
+
 function spawnDoubao(args, options = {}) {
-  const entry = resolveDoubaoEntry();
+  const env = options.env || process.env;
+  const entry = resolveDoubaoEntry({ env });
   if (entry) {
     return spawn(process.execPath, [entry, ...args], {
       ...options,
       windowsHide: true,
     });
   }
-  const cmd = process.platform === "win32" ? "doubao.cmd" : "doubao";
-  return spawn(cmd, args, {
+  const { command, shell } = resolveDoubaoCommand({ env });
+  return spawn(command, args, {
     ...options,
-    shell: process.platform === "win32",
+    shell,
     windowsHide: true,
   });
 }
@@ -2117,6 +2228,8 @@ if (require.main === module) {
 } else {
   module.exports = {
     runAcpProxy,
+    resolveDoubaoEntry,
+    resolveDoubaoCommand,
     translateCliArgs,
     translateAcpArgs,
     parseProxyFlags,
